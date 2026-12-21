@@ -48,6 +48,19 @@ def ensure_default_site() -> None:
                 db.add(new_site)
                 existing_by_url[norm_url] = new_site
 
+        # Ensure HomeBusinessMag is available as a second selectable site (browser-worker only)
+        hbm_url = "https://homebusinessmag.com"
+        if hbm_url not in existing_by_url:
+            hbm_site = WordPressSite(
+                name="HomeBusinessMag",
+                url=hbm_url,
+                username="",
+                app_password="",
+                is_default=False,
+            )
+            db.add(hbm_site)
+            existing_by_url[hbm_url] = hbm_site
+
         # Remove duplicate records if any exact duplicate URLs exist
         all_sites = db.query(WordPressSite).order_by(WordPressSite.id.asc()).all()
         seen_urls = set()

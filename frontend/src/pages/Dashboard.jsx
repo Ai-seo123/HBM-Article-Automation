@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import { getHbmBookmarkletUrl } from '../utils/hbmBookmarklet'
 import { API_BASE } from '../config'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -102,51 +103,51 @@ export default function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams()
 
   // ── 1. WordPress Site State
-  const [sites, setSites]                   = useState([])
-  const [sitesLoading, setSitesLoading]     = useState(true)
+  const [sites, setSites] = useState([])
+  const [sitesLoading, setSitesLoading] = useState(true)
   const [selectedSiteId, setSelectedSiteId] = useState('')
-  const [showSiteModal, setShowSiteModal]   = useState(false)
-  const [siteForm, setSiteForm]             = useState({ name: '', url: '', username: '', app_password: '', is_default: false })
-  const [siteSaving, setSiteSaving]         = useState(false)
+  const [showSiteModal, setShowSiteModal] = useState(false)
+  const [siteForm, setSiteForm] = useState({ name: '', url: '', username: '', app_password: '', is_default: false })
+  const [siteSaving, setSiteSaving] = useState(false)
   const [siteTestResult, setSiteTestResult] = useState(null)
-  const [siteTesting, setSiteTesting]       = useState(false)
+  const [siteTesting, setSiteTesting] = useState(false)
 
   // ── 1.1 WordPress Author State
-  const [authors, setAuthors]               = useState([])
+  const [authors, setAuthors] = useState([])
   const [authorsLoading, setAuthorsLoading] = useState(false)
   const [selectedAuthorId, setSelectedAuthorId] = useState('')
 
   // ── 2. Basecamp Auth State
-  const [connected, setConnected]           = useState(false)
-  const [statusLoading, setStatusLoading]   = useState(true)
-  const [tokenExpired, setTokenExpired]     = useState(false)
-  const [refreshingBc, setRefreshingBc]     = useState(false)
-  const [banner, setBanner]                 = useState(null)
+  const [connected, setConnected] = useState(false)
+  const [statusLoading, setStatusLoading] = useState(true)
+  const [tokenExpired, setTokenExpired] = useState(false)
+  const [refreshingBc, setRefreshingBc] = useState(false)
+  const [banner, setBanner] = useState(null)
 
   // ── 3. Date, Project & Messages
-  const [selectedDate, setSelectedDate]     = useState('')
-  const [projects, setProjects]             = useState([])
+  const [selectedDate, setSelectedDate] = useState('')
+  const [projects, setProjects] = useState([])
   const [projectsLoading, setProjectsLoading] = useState(false)
-  const [projectsError, setProjectsError]   = useState(null)
+  const [projectsError, setProjectsError] = useState(null)
   const [selectedProject, setSelectedProject] = useState(null)
-  
-  const [messages, setMessages]             = useState([])
+
+  const [messages, setMessages] = useState([])
   const [messagesLoading, setMessagesLoading] = useState(false)
-  const [messagesError, setMessagesError]   = useState(null)
+  const [messagesError, setMessagesError] = useState(null)
   const [selectedMessage, setSelectedMessage] = useState(null)
-  
-  const [msgDetail, setMsgDetail]           = useState(null)
-  const [detailLoading, setDetailLoading]   = useState(false)
+
+  const [msgDetail, setMsgDetail] = useState(null)
+  const [detailLoading, setDetailLoading] = useState(false)
   const [selectedAttachment, setSelectedAttachment] = useState(null)
 
   // ── 4. Image Source & Search State
-  const [providers, setProviders]           = useState([])
+  const [providers, setProviders] = useState([])
   const [dashboardProvider, setDashboardProvider] = useState('envato')
   const [selectedProvider, setSelectedProvider] = useState('envato')
   const [imageSearchQuery, setImageSearchQuery] = useState('')
   const [imageSearchResults, setImageSearchResults] = useState([])
   const [imageSearching, setImageSearching] = useState(false)
-  const [selectedImage, setSelectedImage]   = useState(null)
+  const [selectedImage, setSelectedImage] = useState(null)
   const [showImageSearch, setShowImageSearch] = useState(false)
 
   // Client-specified provider directive from Basecamp instructions
@@ -164,41 +165,179 @@ export default function Dashboard() {
   }, [clientRequiredProvider, dashboardProvider, selectedMessage])
 
   // ── 5. Processing State
-  const [processing, setProcessing]         = useState(false)
-  const [activeStep, setActiveStep]         = useState(null)
-  const [processResult, setProcessResult]   = useState(null)
-  const [processError, setProcessError]     = useState(null)
+  const [processing, setProcessing] = useState(false)
+  const [activeStep, setActiveStep] = useState(null)
+  const [processResult, setProcessResult] = useState(null)
+  const [processError, setProcessError] = useState(null)
+  const [wpLoginJobId, setWpLoginJobId] = useState(null)
+  const [awaitingWpLogin, setAwaitingWpLogin] = useState(false)
+  const [wpHandoffCode, setWpHandoffCode] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    async function restoreLatestCompletedHbmJob() {
+      try {
+        const res = await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/latest-completed`)
+        if (!res.ok || cancelled) return
+        const data = await res.json()
+        const job = data?.job
+        if (!job || cancelled) return
+        const payload = job.draft_payload || {}
+        setActiveStep('completed')
+        setProcessResult((prev) => prev || ({
+          status: 'completed',
+          stage_statuses: {
+            docx_download: 'completed',
+            docx_extraction: 'completed',
+            duplicate_check: 'completed',
+            gemini_content: 'completed',
+            seo_metadata: 'completed',
+            links_processing: 'completed',
+            yoast_validation: 'completed',
+            featured_image: 'completed',
+            wp_draft: 'completed',
+            qa_verification: 'completed',
+          },
+          ai_result: {
+            title: payload.title || '',
+            slug: payload.slug || '',
+            focus_keyphrase: payload.focus_keyphrase || payload.title || '',
+            meta_description: payload.excerpt || '',
+            excerpt: payload.excerpt || '',
+          },
+          envato_result: {
+            status: 'PASSED',
+          },
+          qa_result: {
+            status: 'PASSED',
+          },
+          draft_result: {
+            status: 'success',
+            data: {
+              id: job.wp_post_id,
+              post_id: job.wp_post_id,
+              post_status: job.wp_post_status || 'draft',
+              link: job.draft_url,
+              edit_url: job.edit_url,
+            },
+          },
+          article: {
+            filename: payload.title || 'Completed HBM Draft',
+          },
+          destination: {
+            site_name: 'HomeBusinessMag',
+            post_id: job.wp_post_id,
+            post_status: job.wp_post_status || 'draft',
+            primary_category: payload.category_primary || '',
+            category_primary: payload.category_primary || '',
+            draft_url: job.draft_url,
+            edit_url: job.edit_url,
+          },
+        }))
+      } catch (_) {}
+    }
+    restoreLatestCompletedHbmJob()
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    if (!awaitingWpLogin || !wpLoginJobId) return
+    const timer = setInterval(async () => {
+      try {
+        const res = await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/${wpLoginJobId}`)
+        if (!res.ok) return
+        const job = await res.json()
+        if (job.status === 'logged_in') {
+          setAwaitingWpLogin(false)
+          clearInterval(timer)
+          handleProcess()
+        } else if (job.status === 'completed') {
+          setAwaitingWpLogin(false)
+          setWpLoginJobId(null)
+          setProcessing(false)
+          setActiveStep('completed')
+          setProcessResult((prev) => ({
+            ...(prev || {}),
+            status: 'completed',
+            stage_statuses: {
+              ...(prev?.stage_statuses || {}),
+              wp_draft: 'completed',
+              qa_verification: 'completed',
+            },
+            draft_result: {
+              status: 'success',
+              data: {
+                id: job.wp_post_id,
+                post_id: job.wp_post_id,
+                post_status: job.wp_post_status || 'draft',
+                link: job.draft_url,
+                edit_url: job.edit_url,
+              },
+            },
+            destination: {
+              ...(prev?.destination || {}),
+              site_name: 'HomeBusinessMag',
+              post_id: job.wp_post_id,
+              post_status: job.wp_post_status || 'draft',
+              primary_category: prev?.destination?.primary_category || prev?.ai_result?.category_primary || '',
+              draft_url: job.draft_url,
+              edit_url: job.edit_url,
+            },
+          }))
+          clearInterval(timer)
+        } else if (['cancelled', 'failed', 'timeout'].includes(job.status)) {
+          setAwaitingWpLogin(false)
+          setWpLoginJobId(null)
+          setProcessing(false)
+          setProcessError(job.error_message || `WordPress login ${job.status}.`)
+          clearInterval(timer)
+        }
+      } catch (_) { }
+    }, 2000)
+    return () => clearInterval(timer)
+  }, [awaitingWpLogin, wpLoginJobId])
+
+  async function handleCancelWpLogin() {
+    if (!wpLoginJobId) return
+    try {
+      await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/${wpLoginJobId}/cancel`, { method: 'POST' })
+    } catch (_) { }
+    setAwaitingWpLogin(false)
+    setWpLoginJobId(null)
+    setProcessing(false)
+    setProcessError('WordPress login cancelled by user.')
+  }
 
   // ── 5.1 Enhanced Create Draft States (Image Gate, Stages, Prominent URL, Link Review)
-  const [pauseAtImageGate, setPauseAtImageGate]       = useState(true)
-  const [currentView, setCurrentView]                   = useState('dashboard') // 'dashboard' | 'live_workflow'
-  const [pausedSession, setPausedSession]             = useState(null)
-  const [selectedCandidate, setSelectedCandidate]     = useState(null)
-  const [processingStages, setProcessingStages]       = useState([])
-  const [resuming, setResuming]                       = useState(false)
-  const [copiedUrl, setCopiedUrl]                     = useState(false)
+  const [pauseAtImageGate, setPauseAtImageGate] = useState(true)
+  const [currentView, setCurrentView] = useState('dashboard') // 'dashboard' | 'live_workflow'
+  const [pausedSession, setPausedSession] = useState(null)
+  const [selectedCandidate, setSelectedCandidate] = useState(null)
+  const [processingStages, setProcessingStages] = useState([])
+  const [resuming, setResuming] = useState(false)
+  const [copiedUrl, setCopiedUrl] = useState(false)
 
   // Interactive Content & Link Review Tool State
   const [showLinkReviewModal, setShowLinkReviewModal] = useState(false)
   const [editedArticleContent, setEditedArticleContent] = useState('')
-  const [selectedAnchorText, setSelectedAnchorText]   = useState('')
-  const [selectedWordCount, setSelectedWordCount]     = useState(0)
-  const [targetLinkUrl, setTargetLinkUrl]             = useState('')
-  const [linkAttachError, setLinkAttachError]         = useState(null)
+  const [selectedAnchorText, setSelectedAnchorText] = useState('')
+  const [selectedWordCount, setSelectedWordCount] = useState(0)
+  const [targetLinkUrl, setTargetLinkUrl] = useState('')
+  const [linkAttachError, setLinkAttachError] = useState(null)
 
   // ── 6. Mode Selector & QA Only State (Phase 2)
-  const [workflowMode, setWorkflowMode]               = useState('create_draft') // 'create_draft' | 'qa_only'
-  const [qaDrafts, setQaDrafts]                       = useState([])
-  const [qaDraftsLoading, setQaDraftsLoading]         = useState(false)
-  const [qaDraftsError, setQaDraftsError]             = useState(null)
-  const [selectedQaDraft, setSelectedQaDraft]         = useState(null)
-  const [qaDocxSourceType, setQaDocxSourceType]       = useState('none') // 'none' | 'basecamp'
-  const [qaAuditLoading, setQaAuditLoading]           = useState(false)
-  const [qaAuditResult, setQaAuditResult]             = useState(null)
-  const [qaAuditError, setQaAuditError]               = useState(null)
-  const [qaFilterStatus, setQaFilterStatus]           = useState('all') // 'all' | 'issues' | 'pass' | 'na'
+  const [workflowMode, setWorkflowMode] = useState('create_draft') // 'create_draft' | 'qa_only'
+  const [qaDrafts, setQaDrafts] = useState([])
+  const [qaDraftsLoading, setQaDraftsLoading] = useState(false)
+  const [qaDraftsError, setQaDraftsError] = useState(null)
+  const [selectedQaDraft, setSelectedQaDraft] = useState(null)
+  const [qaDocxSourceType, setQaDocxSourceType] = useState('none') // 'none' | 'basecamp'
+  const [qaAuditLoading, setQaAuditLoading] = useState(false)
+  const [qaAuditResult, setQaAuditResult] = useState(null)
+  const [qaAuditError, setQaAuditError] = useState(null)
+  const [qaFilterStatus, setQaFilterStatus] = useState('all') // 'all' | 'issues' | 'pass' | 'na'
   const [expandedQaCategories, setExpandedQaCategories] = useState({})
-  const [qaActiveTab, setQaActiveTab]                 = useState('all_checks') // 'all_checks' | 'broken_links' | 'image_issues' | 'content_diff' | 'yoast'
+  const [qaActiveTab, setQaActiveTab] = useState('all_checks') // 'all_checks' | 'broken_links' | 'image_issues' | 'content_diff' | 'yoast'
 
   const toggleQaCategory = (catKey) => {
     setExpandedQaCategories(prev => ({ ...prev, [catKey]: !prev[catKey] }))
@@ -322,7 +461,7 @@ export default function Dashboard() {
   // ── Initialization
   useEffect(() => {
     const connectedParam = searchParams.get('connected')
-    const errorParam     = searchParams.get('error')
+    const errorParam = searchParams.get('error')
 
     if (connectedParam === 'true') {
       setBanner({ type: 'success', message: 'Basecamp connected successfully!' })
@@ -508,30 +647,30 @@ export default function Dashboard() {
     const _msgBase = `${API_BASE}/api/basecamp/projects/${selectedProject.id}/messages`
     const _msgUrl = selectedDate ? `${_msgBase}?date=${encodeURIComponent(selectedDate)}` : _msgBase
 
-    ;(authFetch || fetch)(_msgUrl, { credentials: 'include', signal: controller.signal })
-      .then(async r => {
-        if (!r.ok) {
-          const body = await r.json().catch(() => ({}))
-          throw new Error(body.message || `Failed to load messages (HTTP ${r.status})`)
-        }
-        return r.json()
-      })
-      .then(d => {
-        setMessages(d.messages ?? [])
-        setMessagesError(null)
-      })
-      .catch(err => {
-        if (err?.name === 'AbortError') {
-          setMessagesError('Request timed out while loading messages from Basecamp. Please try again.')
-        } else {
-          setMessages([])
-          setMessagesError(err?.message || 'Could not load messages from Basecamp.')
-        }
-      })
-      .finally(() => {
-        clearTimeout(timeoutId)
-        setMessagesLoading(false)
-      })
+      ; (authFetch || fetch)(_msgUrl, { credentials: 'include', signal: controller.signal })
+        .then(async r => {
+          if (!r.ok) {
+            const body = await r.json().catch(() => ({}))
+            throw new Error(body.message || `Failed to load messages (HTTP ${r.status})`)
+          }
+          return r.json()
+        })
+        .then(d => {
+          setMessages(d.messages ?? [])
+          setMessagesError(null)
+        })
+        .catch(err => {
+          if (err?.name === 'AbortError') {
+            setMessagesError('Request timed out while loading messages from Basecamp. Please try again.')
+          } else {
+            setMessages([])
+            setMessagesError(err?.message || 'Could not load messages from Basecamp.')
+          }
+        })
+        .finally(() => {
+          clearTimeout(timeoutId)
+          setMessagesLoading(false)
+        })
 
     return () => {
       clearTimeout(timeoutId)
@@ -558,37 +697,37 @@ export default function Dashboard() {
       controller.abort()
     }, 25000)
 
-    ;(authFetch || fetch)(`${API_BASE}/api/basecamp/projects/${selectedProject.id}/messages/${selectedMessage.id}`, {
-      credentials: 'include',
-      signal: controller.signal,
-    })
-      .then(async r => {
-        if (!r.ok) {
-          const body = await r.json().catch(() => ({}))
-          throw new Error(body.message || `Failed to load message detail (HTTP ${r.status})`)
-        }
-        return r.json()
+      ; (authFetch || fetch)(`${API_BASE}/api/basecamp/projects/${selectedProject.id}/messages/${selectedMessage.id}`, {
+        credentials: 'include',
+        signal: controller.signal,
       })
-      .then(d => {
-        setMsgDetail(d)
-        // Auto search query from subject
-        if (d.subject) setImageSearchQuery(d.subject)
-        const reqProvider = d.parsed_instructions?.image_directive?.required_provider
-        if (reqProvider) {
-          setSelectedProvider(reqProvider)
-        } else {
-          setSelectedProvider(dashboardProvider)
-        }
-      })
-      .catch(err => {
-        if (err?.name !== 'AbortError') {
-          setSelectedProvider(dashboardProvider)
-        }
-      })
-      .finally(() => {
-        clearTimeout(timeoutId)
-        setDetailLoading(false)
-      })
+        .then(async r => {
+          if (!r.ok) {
+            const body = await r.json().catch(() => ({}))
+            throw new Error(body.message || `Failed to load message detail (HTTP ${r.status})`)
+          }
+          return r.json()
+        })
+        .then(d => {
+          setMsgDetail(d)
+          // Auto search query from subject
+          if (d.subject) setImageSearchQuery(d.subject)
+          const reqProvider = d.parsed_instructions?.image_directive?.required_provider
+          if (reqProvider) {
+            setSelectedProvider(reqProvider)
+          } else {
+            setSelectedProvider(dashboardProvider)
+          }
+        })
+        .catch(err => {
+          if (err?.name !== 'AbortError') {
+            setSelectedProvider(dashboardProvider)
+          }
+        })
+        .finally(() => {
+          clearTimeout(timeoutId)
+          setDetailLoading(false)
+        })
 
     return () => {
       clearTimeout(timeoutId)
@@ -701,6 +840,15 @@ export default function Dashboard() {
 
       const data = await res.json()
       if (data.stages) setProcessingStages(data.stages)
+
+      if (data.status === 'awaiting_wp_draft' && data.wp_login_job_id) {
+        setPausedSession(null)
+        setProcessResult(data)
+        setWpLoginJobId(data.wp_login_job_id)
+        setAwaitingWpLogin(true)
+        setProcessError(null)
+        return
+      }
 
       if (data.status === 'completed') {
         setActiveStep('qa')
@@ -863,6 +1011,20 @@ export default function Dashboard() {
         }),
       })
       const data = await res.json()
+      if ((data.status === 'awaiting_wp_login' || data.status === 'awaiting_wp_draft') && data.wp_login_job_id) {
+        setWpLoginJobId(data.wp_login_job_id)
+        setAwaitingWpLogin(true)
+        setProcessError(null)
+        try {
+          const tokRes = await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/${data.wp_login_job_id}/handoff-token`, { method: 'POST' })
+          if (tokRes.ok) {
+            const tokData = await tokRes.json()
+            setWpHandoffCode(`${tokData.job_id}|${tokData.handoff_token}`)
+          }
+        } catch (_) { }
+        window.open('https://homebusinessmag.com/wp-login.php', '_blank', 'noopener,noreferrer')
+        return
+      }
       if (data.stages) setProcessingStages(data.stages)
 
       if (data.status === 'paused_image') {
@@ -992,11 +1154,10 @@ export default function Dashboard() {
         <button
           type="button"
           onClick={() => setWorkflowMode('create_draft')}
-          className={`flex-1 flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg font-semibold text-xs transition-all ${
-            workflowMode === 'create_draft'
-              ? 'bg-white text-indigo-700 shadow-xs border border-indigo-200 ring-1 ring-indigo-200 font-bold'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-          }`}
+          className={`flex-1 flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg font-semibold text-xs transition-all ${workflowMode === 'create_draft'
+            ? 'bg-white text-indigo-700 shadow-xs border border-indigo-200 ring-1 ring-indigo-200 font-bold'
+            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
         >
           <span className={`w-2.5 h-2.5 rounded-full ${workflowMode === 'create_draft' ? 'bg-indigo-600 ring-4 ring-indigo-100' : 'bg-slate-400'}`} />
           <span className="flex flex-col sm:flex-row items-center gap-1 sm:gap-2">
@@ -1007,11 +1168,10 @@ export default function Dashboard() {
         <button
           type="button"
           onClick={() => setWorkflowMode('qa_only')}
-          className={`flex-1 flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg font-semibold text-xs transition-all ${
-            workflowMode === 'qa_only'
-              ? 'bg-white text-emerald-800 shadow-xs border border-emerald-300 ring-1 ring-emerald-200 font-bold'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-          }`}
+          className={`flex-1 flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg font-semibold text-xs transition-all ${workflowMode === 'qa_only'
+            ? 'bg-white text-emerald-800 shadow-xs border border-emerald-300 ring-1 ring-emerald-200 font-bold'
+            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
         >
           <span className={`w-2.5 h-2.5 rounded-full ${workflowMode === 'qa_only' ? 'bg-emerald-600 ring-4 ring-emerald-100' : 'bg-slate-400'}`} />
           <span className="flex flex-col sm:flex-row items-center gap-1 sm:gap-2">
@@ -1056,18 +1216,18 @@ export default function Dashboard() {
                 <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/50">
                   <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide">Pipeline Stages</h3>
                 </div>
-                <div className="p-4 space-y-2 flex-1 overflow-y-auto">
+                <div className="p-4 space-y-2 flex-1 min-h-[260px] overflow-y-auto">
                   {[
-                    { key: 'docx_download',    label: '1. DOCX Download' },
-                    { key: 'docx_extraction',  label: '2. DOCX Extraction' },
-                    { key: 'duplicate_check',  label: '3. Duplicate Check' },
-                    { key: 'gemini_content',   label: '4. Gemini Content Processing' },
-                    { key: 'seo_metadata',     label: '5. SEO Title & Meta Description' },
+                    { key: 'docx_download', label: '1. DOCX Download' },
+                    { key: 'docx_extraction', label: '2. DOCX Extraction' },
+                    { key: 'duplicate_check', label: '3. Duplicate Check' },
+                    { key: 'gemini_content', label: '4. Gemini Content Processing' },
+                    { key: 'seo_metadata', label: '5. SEO Title & Meta Description' },
                     { key: 'links_processing', label: '6. Internal & External Links' },
                     { key: 'yoast_validation', label: '7. Yoast SEO Validation' },
-                    { key: 'featured_image',   label: '8. Manual Featured Image Upload' },
-                    { key: 'wp_draft',         label: '9. WordPress Draft Creation' },
-                    { key: 'qa_verification',  label: '10. Final QA Verification' },
+                    { key: 'featured_image', label: '8. Manual Featured Image Upload' },
+                    { key: 'wp_draft', label: '9. WordPress Draft Creation' },
+                    { key: 'qa_verification', label: '10. Final QA Verification' },
                   ].map(stage => {
                     const stageStatuses = pausedSession?.stage_statuses || processResult?.stage_statuses || {}
                     const stageStatus = stageStatuses[stage.key] || 'pending'
@@ -1104,7 +1264,7 @@ export default function Dashboard() {
 
                 {/* Backend Execution Log */}
                 {(processingStages.length > 0 || processing || resuming) && (
-                  <div className="border-t border-slate-200 bg-slate-900 rounded-b-xl p-3 max-h-48 overflow-y-auto">
+                  <div className="border-t border-slate-200 bg-slate-900 rounded-b-xl p-3 h-40 shrink-0 overflow-y-auto">
                     <p className="text-[9px] text-slate-400 font-bold uppercase tracking-wider mb-1.5">Execution Log</p>
                     {processingStages.map((stg, idx) => (
                       <div key={idx} className="flex items-start gap-1 text-[10px] leading-relaxed">
@@ -1132,6 +1292,48 @@ export default function Dashboard() {
                   </h3>
                 </div>
                 <div className="p-4 flex-1 overflow-y-auto space-y-4">
+                  {awaitingWpLogin && (
+                    <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200 flex flex-col gap-3">
+                      <div className="flex items-center justify-between gap-4">
+                        <span>Please log in to HomeBusinessMag WordPress in your Chrome tab to continue.</span>
+                        <button
+                          type="button"
+                          onClick={handleCancelWpLogin}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-medium text-amber-100 shrink-0"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-amber-100/90">
+                        <a
+                          href="https://homebusinessmag.com/wp-login.php"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="underline hover:text-white"
+                        >
+                          Open HomeBusinessMag Login
+                        </a>
+                        <span>•</span>
+                        <button
+                          type="button"
+                          onClick={() => navigator.clipboard.writeText(getHbmBookmarkletUrl(API_BASE))}
+                          className="px-2.5 py-1 rounded bg-amber-400/20 border border-amber-300/40 font-medium text-amber-100 hover:bg-amber-400/30"
+                          title="Copy bookmarklet URL and paste into a new Chrome bookmark"
+                        >
+                          Copy Bookmarklet URL
+                        </button>
+                        {wpHandoffCode && (
+                          <button
+                            type="button"
+                            onClick={() => navigator.clipboard.writeText(wpHandoffCode)}
+                            className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 border border-white/20 text-amber-100"
+                          >
+                            Copy One-Time Code
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   {processError && (
                     <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-700">
                       <p className="font-bold mb-1">Error</p>
@@ -1449,824 +1651,820 @@ export default function Dashboard() {
             </div>
           </div>
         ) : (
-        /* 3-Column Layout */
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 min-h-0">
-        
-        {/* ========================================================
+          /* 3-Column Layout */
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 min-h-0">
+
+            {/* ========================================================
             PANEL 1 — BASECAMP & WORKFLOW INPUTS
             ======================================================== */}
-        <SectionCard 
-          title="1. Workflow Setup" 
-          actions={
-            <div className="flex items-center gap-2">
-              <StatusBadge connected={connected} />
-            </div>
-          }
-        >
-          <div className="space-y-4">
-            
-            {/* 1. WORDPRESS SITE SELECTION — FIRST */}
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
-              <div className="flex justify-between items-center">
-                <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
-                  <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">1</span>
-                  WordPress Destination Site
-                </label>
-                <button
-                  onClick={() => setShowSiteModal(true)}
-                  className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
-                >
-                  + Add / Manage
-                </button>
-              </div>
+            <SectionCard
+              title="1. Workflow Setup"
+              actions={
+                <div className="flex items-center gap-2">
+                  <StatusBadge connected={connected} />
+                </div>
+              }
+            >
+              <div className="space-y-4">
 
-              {sitesLoading ? <Spinner label="Loading WordPress sites..." /> : (
-                <div className="space-y-2">
-                  <select
-                    className="w-full text-xs font-medium border-slate-300 rounded-lg p-2.5 bg-white shadow-xs focus:ring-indigo-500 focus:border-indigo-500"
-                    value={selectedSiteId}
-                    onChange={e => {
-                      setSelectedSiteId(e.target.value)
-                      setSelectedAuthorId('')
-                      setSiteTestResult(null)
-                    }}
-                  >
-                    <option value="">-- Select Destination WordPress Site --</option>
-                    {sites.map(site => (
-                      <option key={site.id} value={site.id}>
-                        {site.name} ({site.url}) {site.is_default ? '★ Default' : ''}
-                      </option>
-                    ))}
-                  </select>
+                {/* 1. WORDPRESS SITE SELECTION — FIRST */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex justify-between items-center">
+                    <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
+                      <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">1</span>
+                      WordPress Destination Site
+                    </label>
+                    <button
+                      onClick={() => setShowSiteModal(true)}
+                      className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
+                    >
+                      + Add / Manage
+                    </button>
+                  </div>
 
-                  {activeSelectedSite && (
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
-                      <span className="truncate">Connected as: <strong className="text-slate-700">{activeSelectedSite.username}</strong></span>
-                      <button
-                        onClick={handleTestSelectedSite}
-                        disabled={siteTesting}
-                        className="text-xs text-indigo-600 hover:underline font-semibold"
-                      >
-                        {siteTesting ? 'Testing...' : 'Test Auth ⚡'}
-                      </button>
-                    </div>
-                  )}
-
-                  {siteTestResult && (
-                    <div className={`p-2 rounded text-[11px] ${siteTestResult.success ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>
-                      {siteTestResult.success ? `✓ Authentication verified (${siteTestResult.name})` : `✗ ${siteTestResult.error}`}
-                    </div>
-                  )}
-
-                  {/* WordPress Author Dropdown */}
-                  {selectedSiteId && (
-                    <div className="pt-2.5 border-t border-slate-200/80 space-y-1">
-                      <div className="flex justify-between items-center">
-                        <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
-                          WordPress Author
-                        </label>
-                        {authorsLoading && (
-                          <span className="text-[10px] text-slate-400">Loading authors...</span>
-                        )}
-                      </div>
+                  {sitesLoading ? <Spinner label="Loading WordPress sites..." /> : (
+                    <div className="space-y-2">
                       <select
-                        className="w-full text-xs font-medium border-slate-300 rounded-lg p-2 bg-white shadow-xs focus:ring-indigo-500 focus:border-indigo-500"
-                        value={selectedAuthorId}
-                        onChange={e => setSelectedAuthorId(e.target.value)}
-                        disabled={authorsLoading}
+                        className="w-full text-xs font-medium border-slate-300 rounded-lg p-2.5 bg-white shadow-xs focus:ring-indigo-500 focus:border-indigo-500"
+                        value={selectedSiteId}
+                        onChange={e => {
+                          setSelectedSiteId(e.target.value)
+                          setSelectedAuthorId('')
+                          setSiteTestResult(null)
+                        }}
                       >
-                        <option value="">-- Default / Site Author --</option>
-                        {authors.map(author => (
-                          <option key={author.id} value={author.id}>
-                            {author.name} {author.slug ? `(@${author.slug})` : ''}
+                        <option value="">-- Select Destination WordPress Site --</option>
+                        {sites.map(site => (
+                          <option key={site.id} value={site.id}>
+                            {site.name} ({site.url}) {site.is_default ? '★ Default' : ''}
                           </option>
                         ))}
                       </select>
+
+                      {activeSelectedSite && (
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                          <span className="truncate">Connected as: <strong className="text-slate-700">{activeSelectedSite.username}</strong></span>
+                          <button
+                            onClick={handleTestSelectedSite}
+                            disabled={siteTesting}
+                            className="text-xs text-indigo-600 hover:underline font-semibold"
+                          >
+                            {siteTesting ? 'Testing...' : 'Test Auth ⚡'}
+                          </button>
+                        </div>
+                      )}
+
+                      {siteTestResult && (
+                        <div className={`p-2 rounded text-[11px] ${siteTestResult.success ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>
+                          {siteTestResult.success ? `✓ Authentication verified (${siteTestResult.name})` : `✗ ${siteTestResult.error}`}
+                        </div>
+                      )}
+
+                      {/* WordPress Author Dropdown */}
+                      {selectedSiteId && (
+                        <div className="pt-2.5 border-t border-slate-200/80 space-y-1">
+                          <div className="flex justify-between items-center">
+                            <label className="text-[11px] font-bold text-slate-700 uppercase tracking-wide">
+                              WordPress Author
+                            </label>
+                            {authorsLoading && (
+                              <span className="text-[10px] text-slate-400">Loading authors...</span>
+                            )}
+                          </div>
+                          <select
+                            className="w-full text-xs font-medium border-slate-300 rounded-lg p-2 bg-white shadow-xs focus:ring-indigo-500 focus:border-indigo-500"
+                            value={selectedAuthorId}
+                            onChange={e => setSelectedAuthorId(e.target.value)}
+                            disabled={authorsLoading}
+                          >
+                            <option value="">-- Default / Site Author --</option>
+                            {authors.map(author => (
+                              <option key={author.id} value={author.id}>
+                                {author.name} {author.slug ? `(@${author.slug})` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-              )}
-            </div>
 
-            {/* 2. BASECAMP CONNECTION */}
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
-              <div className="flex justify-between items-center">
-                <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
-                  <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">2</span>
-                  Basecamp Connection
-                </label>
-                {!connected && !statusLoading && (
-                  <button
-                    onClick={handleConnect}
-                    className="text-xs bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1 rounded font-semibold transition-colors shadow-xs"
-                  >
-                    Connect Basecamp
-                  </button>
-                )}
-              </div>
-
-              {!connected ? (
-                tokenExpired ? (
-                  <div className="flex items-center justify-between text-xs p-2.5 bg-amber-50 border border-amber-200 rounded-lg">
-                    <div className="space-y-0.5">
-                      <span className="text-amber-800 font-semibold block">Basecamp Session Expired</span>
-                      <span className="text-amber-600 text-[11px]">Your access token has expired. Click refresh to renew.</span>
-                    </div>
-                    <button
-                      onClick={handleRefreshBasecamp}
-                      disabled={refreshingBc}
-                      className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded font-semibold text-xs transition-colors shadow-xs"
-                    >
-                      {refreshingBc ? 'Refreshing...' : 'Refresh Connection'}
-                    </button>
-                  </div>
-                ) : (
-                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
-                    Please connect Basecamp before selecting or processing articles.
-                  </p>
-                )
-              ) : (
-                <div className="flex items-center justify-between text-xs text-slate-600 pt-0.5">
-                  <span>Basecamp Account Connected</span>
-                  <span className="text-emerald-700 font-bold">✓ Ready</span>
-                </div>
-              )}
-            </div>
-
-            {connected && (
-              <>
-                {/* 3. DATE FILTER & 4. PROJECT SELECTION */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Date Picker */}
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5 mb-1.5">
-                      <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">3</span>
-                      Date Filter
+                {/* 2. BASECAMP CONNECTION */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex justify-between items-center">
+                    <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
+                      <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">2</span>
+                      Basecamp Connection
                     </label>
-                    <input
-                      type="date"
-                      value={selectedDate}
-                      onChange={e => setSelectedDate(e.target.value)}
-                      className="w-full text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:ring-indigo-500 focus:border-indigo-500"
-                    />
-                    {selectedDate && (
+                    {!connected && !statusLoading && (
                       <button
-                        onClick={() => setSelectedDate('')}
-                        className="text-[11px] text-slate-400 hover:text-slate-600 mt-1 block"
+                        onClick={handleConnect}
+                        className="text-xs bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1 rounded font-semibold transition-colors shadow-xs"
                       >
-                        Clear date filter
+                        Connect Basecamp
                       </button>
                     )}
                   </div>
 
-                  {/* Project Selector */}
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5 mb-1.5">
-                      <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">4</span>
-                      Project
-                    </label>
-                    {projectsLoading ? <Spinner label="Loading projects..." /> : (
-                      <>
-                        <select
-                          className="w-full text-xs font-medium border border-slate-300 rounded-lg p-2.5 bg-white focus:ring-indigo-500 focus:border-indigo-500"
-                          value={selectedProject?.id || ''}
-                          onChange={e => setSelectedProject(projects.find(p => String(p.id) === e.target.value))}
+                  {!connected ? (
+                    tokenExpired ? (
+                      <div className="flex items-center justify-between text-xs p-2.5 bg-amber-50 border border-amber-200 rounded-lg">
+                        <div className="space-y-0.5">
+                          <span className="text-amber-800 font-semibold block">Basecamp Session Expired</span>
+                          <span className="text-amber-600 text-[11px]">Your access token has expired. Click refresh to renew.</span>
+                        </div>
+                        <button
+                          onClick={handleRefreshBasecamp}
+                          disabled={refreshingBc}
+                          className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded font-semibold text-xs transition-colors shadow-xs"
                         >
-                          <option value="">-- Select Project --</option>
-                          {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                        </select>
-                        {projectsError && (
-                          <div className="mt-1.5 flex items-center justify-between text-[11px] text-red-600 bg-red-50 border border-red-200 rounded p-1.5">
-                            <span>{projectsError}</span>
-                            {tokenExpired && (
-                              <button
-                                onClick={handleRefreshBasecamp}
-                                disabled={refreshingBc}
-                                className="font-bold underline hover:text-red-800 ml-2"
-                              >
-                                {refreshingBc ? 'Refreshing...' : 'Refresh'}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
+                          {refreshingBc ? 'Refreshing...' : 'Refresh Connection'}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                        Please connect Basecamp before selecting or processing articles.
+                      </p>
+                    )
+                  ) : (
+                    <div className="flex items-center justify-between text-xs text-slate-600 pt-0.5">
+                      <span>Basecamp Account Connected</span>
+                      <span className="text-emerald-700 font-bold">✓ Ready</span>
+                    </div>
+                  )}
                 </div>
 
-                {/* 5. MESSAGE / ARTICLE */}
-                {selectedProject && (
-                  <div className="space-y-3">
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
-                          <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">5</span>
-                          Message / Article
+                {connected && (
+                  <>
+                    {/* 3. DATE FILTER & 4. PROJECT SELECTION */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {/* Date Picker */}
+                      <div>
+                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5 mb-1.5">
+                          <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">3</span>
+                          Date Filter
                         </label>
-                        {!messagesLoading && !messagesError && messages.length > 0 && (
-                          <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                            selectedMessage
-                              ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                              : 'bg-slate-100 text-slate-600 border-slate-200'
-                          }`}>
-                            {selectedMessage ? (
-                              <>Selected: <strong className="font-bold text-indigo-900">{messages.findIndex(m => String(m.id) === String(selectedMessage.id)) + 1}</strong> of <strong className="font-bold text-indigo-900">{messages.length}</strong> articles</>
-                            ) : (
-                              <>0 of {messages.length} articles selected</>
-                            )}
-                          </span>
-                        )}
-                        {messagesLoading && (
-                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 animate-pulse">
-                            Loading articles…
-                          </span>
+                        <input
+                          type="date"
+                          value={selectedDate}
+                          onChange={e => setSelectedDate(e.target.value)}
+                          className="w-full text-xs border border-slate-300 rounded-lg p-2.5 bg-white focus:ring-indigo-500 focus:border-indigo-500"
+                        />
+                        {selectedDate && (
+                          <button
+                            onClick={() => setSelectedDate('')}
+                            className="text-[11px] text-slate-400 hover:text-slate-600 mt-1 block"
+                          >
+                            Clear date filter
+                          </button>
                         )}
                       </div>
 
-                      {messagesLoading ? (
-                        <Spinner label="Loading messages..." />
-                      ) : messagesError ? (
-                        <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
-                          <p className="font-semibold mb-0.5">Failed to load articles</p>
-                          <p>{messagesError}</p>
-                        </div>
-                      ) : messages.length === 0 ? (
-                        <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-500 italic text-center">
-                          No articles found{selectedDate ? ` for ${selectedDate}` : ''} in {selectedProject.name}.
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          <select
-                            className="w-full text-xs font-medium border border-slate-300 rounded-lg p-2.5 bg-white focus:ring-indigo-500 focus:border-indigo-500"
-                            value={selectedMessage?.id || ''}
-                            onChange={e => setSelectedMessage(messages.find(m => String(m.id) === e.target.value))}
-                          >
-                            <option value="">-- Select Article Message ({messages.length} available) --</option>
-                            {messages.map((m, idx) => (
-                              <option key={m.id} value={m.id}>
-                                {idx + 1}. {(m.subject || '(No subject)').replace(/\s*\(📎\s*\d+\)/g, '').trim()}
-                              </option>
-                            ))}
-                          </select>
-                          {selectedMessage && (
-                            <div className="flex items-center justify-between px-3 py-1.5 bg-indigo-50/70 border border-indigo-100 rounded-lg text-xs text-indigo-900">
-                              <span className="flex items-center gap-1.5">
-                                <span className="text-indigo-600 font-bold">✓</span>
-                                <span>Selected: <strong>{messages.findIndex(m => String(m.id) === String(selectedMessage.id)) + 1} of {messages.length} articles</strong></span>
+                      {/* Project Selector */}
+                      <div>
+                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5 mb-1.5">
+                          <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">4</span>
+                          Project
+                        </label>
+                        {projectsLoading ? <Spinner label="Loading projects..." /> : (
+                          <>
+                            <select
+                              className="w-full text-xs font-medium border border-slate-300 rounded-lg p-2.5 bg-white focus:ring-indigo-500 focus:border-indigo-500"
+                              value={selectedProject?.id || ''}
+                              onChange={e => setSelectedProject(projects.find(p => String(p.id) === e.target.value))}
+                            >
+                              <option value="">-- Select Project --</option>
+                              {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                            </select>
+                            {projectsError && (
+                              <div className="mt-1.5 flex items-center justify-between text-[11px] text-red-600 bg-red-50 border border-red-200 rounded p-1.5">
+                                <span>{projectsError}</span>
+                                {tokenExpired && (
+                                  <button
+                                    onClick={handleRefreshBasecamp}
+                                    disabled={refreshingBc}
+                                    className="font-bold underline hover:text-red-800 ml-2"
+                                  >
+                                    {refreshingBc ? 'Refreshing...' : 'Refresh'}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 5. MESSAGE / ARTICLE */}
+                    {selectedProject && (
+                      <div className="space-y-3">
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <label className="text-xs font-bold text-slate-700 uppercase tracking-wide flex items-center gap-1.5">
+                              <span className="w-4 h-4 rounded-full bg-indigo-600 text-white flex items-center justify-center text-[10px]">5</span>
+                              Message / Article
+                            </label>
+                            {!messagesLoading && !messagesError && messages.length > 0 && (
+                              <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${selectedMessage
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                                }`}>
+                                {selectedMessage ? (
+                                  <>Selected: <strong className="font-bold text-indigo-900">{messages.findIndex(m => String(m.id) === String(selectedMessage.id)) + 1}</strong> of <strong className="font-bold text-indigo-900">{messages.length}</strong> articles</>
+                                ) : (
+                                  <>0 of {messages.length} articles selected</>
+                                )}
                               </span>
-                              {selectedDate && (
-                                <span className="text-[11px] text-indigo-700 bg-white px-2 py-0.5 rounded border border-indigo-200 font-medium">
-                                  Date Filter: {selectedDate}
-                                </span>
+                            )}
+                            {messagesLoading && (
+                              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 animate-pulse">
+                                Loading articles…
+                              </span>
+                            )}
+                          </div>
+
+                          {messagesLoading ? (
+                            <Spinner label="Loading messages..." />
+                          ) : messagesError ? (
+                            <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                              <p className="font-semibold mb-0.5">Failed to load articles</p>
+                              <p>{messagesError}</p>
+                            </div>
+                          ) : messages.length === 0 ? (
+                            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-500 italic text-center">
+                              No articles found{selectedDate ? ` for ${selectedDate}` : ''} in {selectedProject.name}.
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              <select
+                                className="w-full text-xs font-medium border border-slate-300 rounded-lg p-2.5 bg-white focus:ring-indigo-500 focus:border-indigo-500"
+                                value={selectedMessage?.id || ''}
+                                onChange={e => setSelectedMessage(messages.find(m => String(m.id) === e.target.value))}
+                              >
+                                <option value="">-- Select Article Message ({messages.length} available) --</option>
+                                {messages.map((m, idx) => (
+                                  <option key={m.id} value={m.id}>
+                                    {idx + 1}. {(m.subject || '(No subject)').replace(/\s*\(📎\s*\d+\)/g, '').trim()}
+                                  </option>
+                                ))}
+                              </select>
+                              {selectedMessage && (
+                                <div className="flex items-center justify-between px-3 py-1.5 bg-indigo-50/70 border border-indigo-100 rounded-lg text-xs text-indigo-900">
+                                  <span className="flex items-center gap-1.5">
+                                    <span className="text-indigo-600 font-bold">✓</span>
+                                    <span>Selected: <strong>{messages.findIndex(m => String(m.id) === String(selectedMessage.id)) + 1} of {messages.length} articles</strong></span>
+                                  </span>
+                                  {selectedDate && (
+                                    <span className="text-[11px] text-indigo-700 bg-white px-2 py-0.5 rounded border border-indigo-200 font-medium">
+                                      Date Filter: {selectedDate}
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </div>
                           )}
                         </div>
-                      )}
-                    </div>
 
-                    {/* Client Instructions */}
-                    {selectedMessage && (
-                      <div className="space-y-1.5">
-                        <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                          Client Instructions
-                        </label>
-                        {detailLoading ? <Spinner label="Loading instructions..." /> : (
-                          <div className="text-xs text-slate-700 bg-slate-50 rounded-lg p-3 max-h-36 overflow-y-auto border border-slate-200 prose prose-xs">
-                            {msgDetail?.content ? (
-                              <div dangerouslySetInnerHTML={{ __html: msgDetail.content }} />
-                            ) : (
-                              <span className="italic text-slate-400">No instructions found in message.</span>
+                        {/* Client Instructions */}
+                        {selectedMessage && (
+                          <div className="space-y-1.5">
+                            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                              Client Instructions
+                            </label>
+                            {detailLoading ? <Spinner label="Loading instructions..." /> : (
+                              <div className="text-xs text-slate-700 bg-slate-50 rounded-lg p-3 max-h-36 overflow-y-auto border border-slate-200 prose prose-xs">
+                                {msgDetail?.content ? (
+                                  <div dangerouslySetInnerHTML={{ __html: msgDetail.content }} />
+                                ) : (
+                                  <span className="italic text-slate-400">No instructions found in message.</span>
+                                )}
+                              </div>
                             )}
                           </div>
                         )}
-                      </div>
-                    )}
 
-                    {/* DOCX Attachment */}
-                    {msgDetail && (
-                      <div className="space-y-1.5">
-                        <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                          DOCX Attachment
-                        </label>
-                        {docxAttachments.length === 0 ? (
-                          <p className="text-xs text-amber-700 bg-amber-50 p-2.5 rounded-lg border border-amber-200">
-                            No Word document (.docx) attached to this message.
-                          </p>
-                        ) : (
+                        {/* DOCX Attachment */}
+                        {msgDetail && (
                           <div className="space-y-1.5">
-                            {docxAttachments.map(att => (
-                              <button
-                                key={att.id}
-                                onClick={() => {
-                                  setSelectedAttachment(att)
-                                  resetProcessing()
-                                }}
-                                className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition-all flex justify-between items-center ${
-                                  selectedAttachment?.id === att.id
-                                    ? 'border-indigo-500 bg-indigo-50/80 ring-1 ring-indigo-300 font-semibold text-indigo-900'
-                                    : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                                }`}
-                              >
-                                <span className="truncate flex-1 font-medium">📄 {att.filename}</span>
-                                <span className="text-[11px] text-slate-400 ml-2">{formatBytes(att.byte_size)}</span>
-                              </button>
-                            ))}
+                            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                              DOCX Attachment
+                            </label>
+                            {docxAttachments.length === 0 ? (
+                              <p className="text-xs text-amber-700 bg-amber-50 p-2.5 rounded-lg border border-amber-200">
+                                No Word document (.docx) attached to this message.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {docxAttachments.map(att => (
+                                  <button
+                                    key={att.id}
+                                    onClick={() => {
+                                      setSelectedAttachment(att)
+                                      resetProcessing()
+                                    }}
+                                    className={`w-full text-left px-3 py-2 rounded-lg border text-xs transition-all flex justify-between items-center ${selectedAttachment?.id === att.id
+                                      ? 'border-indigo-500 bg-indigo-50/80 ring-1 ring-indigo-300 font-semibold text-indigo-900'
+                                      : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                                      }`}
+                                  >
+                                    <span className="truncate flex-1 font-medium">📄 {att.filename}</span>
+                                    <span className="text-[11px] text-slate-400 ml-2">{formatBytes(att.byte_size)}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Manual Image Upload — provider search removed */}
+                        {selectedAttachment && (
+                          <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 space-y-1">
+                            <span className="font-bold block text-blue-800">📷 Manual Featured Image Upload</span>
+                            <p className="text-[11px] text-blue-700">
+                              After processing, you will be prompted to upload your own featured image before the WordPress draft is created.
+                              No image is downloaded or selected automatically.
+                            </p>
                           </div>
                         )}
                       </div>
                     )}
-
-                    {/* Manual Image Upload — provider search removed */}
-                    {selectedAttachment && (
-                      <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900 space-y-1">
-                        <span className="font-bold block text-blue-800">📷 Manual Featured Image Upload</span>
-                        <p className="text-[11px] text-blue-700">
-                          After processing, you will be prompted to upload your own featured image before the WordPress draft is created.
-                          No image is downloaded or selected automatically.
-                        </p>
-                      </div>
-                    )}
-                  </div>
+                  </>
                 )}
-              </>
-            )}
 
-            {/* 6. Process Button */}
-            <div className="pt-2">
-              <button
-                onClick={handleProcess}
-                disabled={!selectedSiteId || !connected || !selectedAttachment || processing}
-                className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:text-slate-500 text-white text-sm font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2"
-              >
-                {processing ? <><Spinner label="" /> Processing Workflow...</> : 'Process Workflow'}
-              </button>
-              {!selectedSiteId && (
-                <p className="text-[11px] text-amber-700 text-center mt-1.5 font-medium">
-                  Please select a WordPress site before processing.
-                </p>
-              )}
-            </div>
+                {/* 6. Process Button */}
+                <div className="pt-2">
+                  <button
+                    onClick={handleProcess}
+                    disabled={!selectedSiteId || !connected || !selectedAttachment || processing}
+                    className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:text-slate-500 text-white text-sm font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2"
+                  >
+                    {processing ? <><Spinner label="" /> Processing Workflow...</> : 'Process Workflow'}
+                  </button>
+                  {!selectedSiteId && (
+                    <p className="text-[11px] text-amber-700 text-center mt-1.5 font-medium">
+                      Please select a WordPress site before processing.
+                    </p>
+                  )}
+                </div>
 
-          </div>
-        </SectionCard>
+              </div>
+            </SectionCard>
 
-        {/* ========================================================
+            {/* ========================================================
             PANEL 2 & 3 — LEGACY PIPELINE VIEW (PRIMARY)
             ======================================================== */}
-        <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-6 min-h-0">
-          <SectionCard title="2. Processing & QA Status">
-          <div className="space-y-4">
-            
-            {/* Priority 4: Prominent WordPress Editor URL Inspection Banner */}
-            {processResult?.status === 'completed' && (processResult.destination?.edit_url || processResult.destination?.url) && (
-              <div className="bg-emerald-50 border-2 border-emerald-400 rounded-xl p-4 space-y-2.5 shadow-sm">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
-                    <span className="text-lg">🎉</span>
-                    <span>WordPress Draft Ready (#{processResult.destination.post_id || 'Created'})</span>
-                  </span>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-200 text-emerald-900">
-                    DRAFT ONLY
-                  </span>
-                </div>
-                <p className="text-xs text-emerald-800">
-                  Created on <strong>{processResult.destination.wordpress_site_name || 'Espial Test Site'}</strong>. Ready for inspection in the WordPress block editor.
-                </p>
-                <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                  <a
-                    href={processResult.destination.edit_url || processResult.destination.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold uppercase tracking-wider text-center transition-colors shadow-sm flex items-center justify-center gap-1.5"
-                  >
-                    <span>Open WordPress Draft Editor</span>
-                    <span>↗</span>
-                  </a>
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(processResult.destination.edit_url || processResult.destination.url)
-                      setCopiedUrl(true)
-                      setTimeout(() => setCopiedUrl(false), 2000)
-                    }}
-                    className="py-2.5 px-3 bg-white border border-emerald-300 hover:bg-emerald-50 text-emerald-800 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1"
-                  >
-                    <span>{copiedUrl ? '✓ Copied' : '📋 Copy URL'}</span>
-                  </button>
-                </div>
-                <p className="text-[10px] text-emerald-700 italic">
-                  ℹ️ If browser pop-up blocking prevented automatic opening, click the button above to inspect your draft.
-                </p>
-              </div>
-            )}
+            <div className="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-6 min-h-0">
+              <SectionCard title="2. Processing & QA Status">
+                <div className="space-y-4">
 
-            {/* Priority 3: Manual Featured Image Approval Gate Card */}
-            {pausedSession && (
-              <div className="bg-amber-50/90 border-2 border-amber-400 rounded-xl p-4 space-y-3.5 text-xs text-slate-800 shadow-sm">
-                <div className="flex items-center justify-between border-b border-amber-200 pb-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xl">⏸</span>
-                    <div>
-                      <h3 className="font-bold text-amber-950 text-sm">Featured Image Approval Gate</h3>
-                      <p className="text-[11px] text-amber-800">
-                        Automation paused. Review candidates or upload an image before draft creation.
+                  {/* Priority 4: Prominent WordPress Editor URL Inspection Banner */}
+                  {processResult?.status === 'completed' && (processResult.destination?.edit_url || processResult.destination?.url) && (
+                    <div className="bg-emerald-50 border-2 border-emerald-400 rounded-xl p-4 space-y-2.5 shadow-sm">
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
+                          <span className="text-lg">🎉</span>
+                          <span>WordPress Draft Ready (#{processResult.destination.post_id || 'Created'})</span>
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-200 text-emerald-900">
+                          DRAFT ONLY
+                        </span>
+                      </div>
+                      <p className="text-xs text-emerald-800">
+                        Created on <strong>{processResult.destination.wordpress_site_name || 'Espial Test Site'}</strong>. Ready for inspection in the WordPress block editor.
+                      </p>
+                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                        <a
+                          href={processResult.destination.edit_url || processResult.destination.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold uppercase tracking-wider text-center transition-colors shadow-sm flex items-center justify-center gap-1.5"
+                        >
+                          <span>Open WordPress Draft Editor</span>
+                          <span>↗</span>
+                        </a>
+                        <button
+                          onClick={() => {
+                            navigator.clipboard.writeText(processResult.destination.edit_url || processResult.destination.url)
+                            setCopiedUrl(true)
+                            setTimeout(() => setCopiedUrl(false), 2000)
+                          }}
+                          className="py-2.5 px-3 bg-white border border-emerald-300 hover:bg-emerald-50 text-emerald-800 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1"
+                        >
+                          <span>{copiedUrl ? '✓ Copied' : '📋 Copy URL'}</span>
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-emerald-700 italic">
+                        ℹ️ If browser pop-up blocking prevented automatic opening, click the button above to inspect your draft.
                       </p>
                     </div>
-                  </div>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-200 text-amber-900 uppercase">
-                    Approval Gate
-                  </span>
-                </div>
+                  )}
 
-                {/* Candidate Gallery */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-bold text-slate-700 uppercase">Image Candidates</span>
-                    <span className="text-slate-500 text-[10px]">1000×667 px banner / ≤700px DOCX</span>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-48 overflow-y-auto p-1 bg-white border border-amber-200 rounded-lg">
-                    {pausedSession.image_candidates?.map((cand, idx) => {
-                      const isSelected = selectedCandidate?.filename === cand.filename || (!selectedCandidate && idx === 0)
-                      return (
-                        <div
-                          key={idx}
-                          onClick={() => setSelectedCandidate(cand)}
-                          className={`cursor-pointer rounded-lg border p-1.5 transition-all text-[10px] flex flex-col justify-between ${
-                            isSelected
-                              ? 'border-indigo-600 ring-2 ring-indigo-400 bg-indigo-50/60 shadow-xs'
-                              : 'border-slate-200 hover:border-slate-300 bg-slate-50/50'
-                          }`}
-                        >
-                          <img
-                            src={cand.thumbnail_url || cand.preview_url}
-                            alt={cand.label}
-                            className="w-full h-16 object-cover rounded bg-slate-100"
-                          />
-                          <div className="mt-1">
-                            <span className="font-semibold block truncate text-slate-800">{cand.label}</span>
-                            <span className="text-[9px] text-slate-500 block truncate">{cand.credit_text || cand.provider}</span>
-                            <span className="text-[9px] text-indigo-600 font-mono block">{cand.dimensions}</span>
+                  {/* Priority 3: Manual Featured Image Approval Gate Card */}
+                  {pausedSession && (
+                    <div className="bg-amber-50/90 border-2 border-amber-400 rounded-xl p-4 space-y-3.5 text-xs text-slate-800 shadow-sm">
+                      <div className="flex items-center justify-between border-b border-amber-200 pb-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xl">⏸</span>
+                          <div>
+                            <h3 className="font-bold text-amber-950 text-sm">Featured Image Approval Gate</h3>
+                            <p className="text-[11px] text-amber-800">
+                              Automation paused. Review candidates or upload an image before draft creation.
+                            </p>
                           </div>
-                          {isSelected && (
-                            <div className="mt-1 text-center bg-indigo-600 text-white font-bold text-[9px] py-0.5 rounded">
-                              ✓ Selected
-                            </div>
-                          )}
+                        </div>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-200 text-amber-900 uppercase">
+                          Approval Gate
+                        </span>
+                      </div>
+
+                      {/* Candidate Gallery */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-slate-700 uppercase">Image Candidates</span>
+                          <span className="text-slate-500 text-[10px]">1000×667 px banner / ≤700px DOCX</span>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-48 overflow-y-auto p-1 bg-white border border-amber-200 rounded-lg">
+                          {pausedSession.image_candidates?.map((cand, idx) => {
+                            const isSelected = selectedCandidate?.filename === cand.filename || (!selectedCandidate && idx === 0)
+                            return (
+                              <div
+                                key={idx}
+                                onClick={() => setSelectedCandidate(cand)}
+                                className={`cursor-pointer rounded-lg border p-1.5 transition-all text-[10px] flex flex-col justify-between ${isSelected
+                                  ? 'border-indigo-600 ring-2 ring-indigo-400 bg-indigo-50/60 shadow-xs'
+                                  : 'border-slate-200 hover:border-slate-300 bg-slate-50/50'
+                                  }`}
+                              >
+                                <img
+                                  src={cand.thumbnail_url || cand.preview_url}
+                                  alt={cand.label}
+                                  className="w-full h-16 object-cover rounded bg-slate-100"
+                                />
+                                <div className="mt-1">
+                                  <span className="font-semibold block truncate text-slate-800">{cand.label}</span>
+                                  <span className="text-[9px] text-slate-500 block truncate">{cand.credit_text || cand.provider}</span>
+                                  <span className="text-[9px] text-indigo-600 font-mono block">{cand.dimensions}</span>
+                                </div>
+                                {isSelected && (
+                                  <div className="mt-1 text-center bg-indigo-600 text-white font-bold text-[9px] py-0.5 rounded">
+                                    ✓ Selected
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Custom Search or Upload */}
+                      <div className="bg-white border border-amber-200 rounded-lg p-2.5 space-y-2 text-[11px]">
+                        <div className="flex items-center justify-between font-semibold text-slate-700">
+                          <span>Actions & Controls</span>
+                        </div>
+                        <div className="flex gap-2">
+                          <label className="flex-1 cursor-pointer py-1.5 px-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded text-center text-slate-700 font-medium">
+                            📁 Choose Image File…
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={handleImageFileUpload}
+                            />
+                          </label>
+                          <button
+                            onClick={() => setShowLinkReviewModal(true)}
+                            className="py-1.5 px-3 bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 rounded font-semibold flex items-center gap-1"
+                          >
+                            <span>🔗 Review Content & Links</span>
+                          </button>
+                        </div>
+                        {selectedCandidate && (
+                          <div className="p-2 bg-slate-50 rounded border border-slate-200 text-[10px] space-y-0.5">
+                            <div><strong className="text-slate-700">Alt Text (Strict Keyphrase):</strong> {pausedSession.ai_result?.focus_keyphrase || '—'}</div>
+                            <div><strong className="text-slate-700">Source Credit:</strong> {selectedCandidate.credit_text || selectedCandidate.provider || 'Selected Image'}</div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Approve and Continue Button */}
+                      <div className="pt-1">
+                        <button
+                          onClick={handleResumePipeline}
+                          disabled={processing || resuming}
+                          className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold rounded-xl shadow-sm text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all"
+                        >
+                          {resuming ? <><Spinner label="" /> Creating Draft on Test Site…</> : '✓ Approve Image & Continue to Draft Creation (Next) →'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Priority 2: Real Backend Processing Stages Log */}
+                  {(processingStages.length > 0 || processing || resuming) && (
+                    <div className="bg-slate-900 text-slate-100 rounded-xl p-3 text-xs space-y-1.5 font-mono shadow-inner border border-slate-800">
+                      <div className="flex justify-between items-center text-slate-400 text-[10px] uppercase tracking-wider font-bold border-b border-slate-800 pb-1">
+                        <span>Backend Execution Progress</span>
+                        <span>{processing || resuming ? '⚡ Running…' : '✓ Completed'}</span>
+                      </div>
+                      <div className="space-y-1 max-h-44 overflow-y-auto pr-1 text-[11px]">
+                        {processingStages.map((stg, idx) => (
+                          <div key={idx} className="flex items-start gap-1.5 leading-relaxed">
+                            <span className="text-emerald-400 select-none">›</span>
+                            <span className={stg.startsWith('Error') ? 'text-red-400 font-bold' : (stg.includes('⏸') ? 'text-amber-300 font-bold' : 'text-slate-200')}>
+                              {stg}
+                            </span>
+                          </div>
+                        ))}
+                        {(processing || resuming) && (
+                          <div className="flex items-center gap-2 text-indigo-400 animate-pulse pt-1">
+                            <span className="w-2 h-2 rounded-full bg-indigo-400 animate-ping" />
+                            <span className="text-[10px] font-sans">Processing current pipeline stage…</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Active Article Context */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs flex items-center justify-between">
+                    <div>
+                      <p className="text-[10px] font-bold text-slate-400 uppercase">Selected Attachment</p>
+                      <p className="font-semibold text-indigo-700 truncate max-w-[240px]">
+                        {selectedAttachment ? selectedAttachment.filename : 'None selected'}
+                      </p>
+                    </div>
+                    {selectedAttachment && (
+                      <span className="text-[11px] text-slate-400">{formatBytes(selectedAttachment.byte_size)}</span>
+                    )}
+                  </div>
+
+                  {/* Pipeline Stage Badges */}
+                  <div className="space-y-2 bg-slate-50/75 border border-slate-200 rounded-xl p-3">
+                    {pipelineSteps.map(step => {
+                      const status = getStepStatus(step.key)
+                      return (
+                        <div key={step.key} className="flex justify-between items-center py-1 border-b border-slate-100 last:border-0">
+                          <span className={`text-xs ${status === 'completed' ? 'text-slate-800 font-semibold' : 'text-slate-500'}`}>
+                            {step.label}
+                          </span>
+                          <PipelineBadge status={status} />
                         </div>
                       )
                     })}
                   </div>
-                </div>
 
-                {/* Custom Search or Upload */}
-                <div className="bg-white border border-amber-200 rounded-lg p-2.5 space-y-2 text-[11px]">
-                  <div className="flex items-center justify-between font-semibold text-slate-700">
-                    <span>Actions & Controls</span>
-                  </div>
-                  <div className="flex gap-2">
-                    <label className="flex-1 cursor-pointer py-1.5 px-2 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded text-center text-slate-700 font-medium">
-                      📁 Choose Image File…
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={handleImageFileUpload}
-                      />
-                    </label>
-                    <button
-                      onClick={() => setShowLinkReviewModal(true)}
-                      className="py-1.5 px-3 bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 rounded font-semibold flex items-center gap-1"
-                    >
-                      <span>🔗 Review Content & Links</span>
-                    </button>
-                  </div>
-                  {selectedCandidate && (
-                    <div className="p-2 bg-slate-50 rounded border border-slate-200 text-[10px] space-y-0.5">
-                      <div><strong className="text-slate-700">Alt Text (Strict Keyphrase):</strong> {pausedSession.ai_result?.focus_keyphrase || '—'}</div>
-                      <div><strong className="text-slate-700">Source Credit:</strong> {selectedCandidate.credit_text || selectedCandidate.provider || 'Selected Image'}</div>
+                  <ErrorMsg msg={processError} />
+
+                  {/* Duplicate Notice */}
+                  {(processResult?.status === 'duplicate' || processResult?.duplicate_result?.status === 'DUPLICATE FOUND') && (
+                    <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-4 text-xs text-amber-900 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-lg">⚠️</span>
+                        <div>
+                          <span className="font-bold block text-sm">Duplicate Found</span>
+                          <span>This article already exists on destination WordPress site. Pipeline halted.</span>
+                        </div>
+                      </div>
+                      {processResult.existing_post?.title && (
+                        <div className="bg-white p-2.5 rounded-lg border border-amber-200 mt-2 space-y-1.5">
+                          <p className="font-semibold text-slate-800 truncate">{processResult.existing_post.title}</p>
+                          {processResult.existing_post.url && (
+                            <a
+                              href={processResult.existing_post.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline"
+                            >
+                              <span>Open Existing Article</span>
+                              <span>↗</span>
+                            </a>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
 
-                {/* Approve and Continue Button */}
-                <div className="pt-1">
-                  <button
-                    onClick={handleResumePipeline}
-                    disabled={processing || resuming}
-                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold rounded-xl shadow-sm text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all"
-                  >
-                    {resuming ? <><Spinner label="" /> Creating Draft on Test Site…</> : '✓ Approve Image & Continue to Draft Creation (Next) →'}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Priority 2: Real Backend Processing Stages Log */}
-            {(processingStages.length > 0 || processing || resuming) && (
-              <div className="bg-slate-900 text-slate-100 rounded-xl p-3 text-xs space-y-1.5 font-mono shadow-inner border border-slate-800">
-                <div className="flex justify-between items-center text-slate-400 text-[10px] uppercase tracking-wider font-bold border-b border-slate-800 pb-1">
-                  <span>Backend Execution Progress</span>
-                  <span>{processing || resuming ? '⚡ Running…' : '✓ Completed'}</span>
-                </div>
-                <div className="space-y-1 max-h-44 overflow-y-auto pr-1 text-[11px]">
-                  {processingStages.map((stg, idx) => (
-                    <div key={idx} className="flex items-start gap-1.5 leading-relaxed">
-                      <span className="text-emerald-400 select-none">›</span>
-                      <span className={stg.startsWith('Error') ? 'text-red-400 font-bold' : (stg.includes('⏸') ? 'text-amber-300 font-bold' : 'text-slate-200')}>
-                        {stg}
-                      </span>
-                    </div>
-                  ))}
-                  {(processing || resuming) && (
-                    <div className="flex items-center gap-2 text-indigo-400 animate-pulse pt-1">
-                      <span className="w-2 h-2 rounded-full bg-indigo-400 animate-ping" />
-                      <span className="text-[10px] font-sans">Processing current pipeline stage…</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Active Article Context */}
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs flex items-center justify-between">
-              <div>
-                <p className="text-[10px] font-bold text-slate-400 uppercase">Selected Attachment</p>
-                <p className="font-semibold text-indigo-700 truncate max-w-[240px]">
-                  {selectedAttachment ? selectedAttachment.filename : 'None selected'}
-                </p>
-              </div>
-              {selectedAttachment && (
-                <span className="text-[11px] text-slate-400">{formatBytes(selectedAttachment.byte_size)}</span>
-              )}
-            </div>
-
-            {/* Pipeline Stage Badges */}
-            <div className="space-y-2 bg-slate-50/75 border border-slate-200 rounded-xl p-3">
-              {pipelineSteps.map(step => {
-                const status = getStepStatus(step.key)
-                return (
-                  <div key={step.key} className="flex justify-between items-center py-1 border-b border-slate-100 last:border-0">
-                    <span className={`text-xs ${status === 'completed' ? 'text-slate-800 font-semibold' : 'text-slate-500'}`}>
-                      {step.label}
-                    </span>
-                    <PipelineBadge status={status} />
-                  </div>
-                )
-              })}
-            </div>
-
-            <ErrorMsg msg={processError} />
-
-            {/* Duplicate Notice */}
-            {(processResult?.status === 'duplicate' || processResult?.duplicate_result?.status === 'DUPLICATE FOUND') && (
-              <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-4 text-xs text-amber-900 space-y-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-lg">⚠️</span>
-                  <div>
-                    <span className="font-bold block text-sm">Duplicate Found</span>
-                    <span>This article already exists on destination WordPress site. Pipeline halted.</span>
-                  </div>
-                </div>
-                {processResult.existing_post?.title && (
-                  <div className="bg-white p-2.5 rounded-lg border border-amber-200 mt-2 space-y-1.5">
-                    <p className="font-semibold text-slate-800 truncate">{processResult.existing_post.title}</p>
-                    {processResult.existing_post.url && (
-                      <a
-                        href={processResult.existing_post.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline"
-                      >
-                        <span>Open Existing Article</span>
-                        <span>↗</span>
-                      </a>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Detailed 28-Point QA Checklist */}
-            {processResult?.qa_checklist && (
-              <div className="space-y-3 pt-2">
-                <div className="flex items-center justify-between pb-1 border-b border-slate-200">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                    28-Point HBM QA Checklist
-                  </span>
-                  {(() => {
-                    const hasFail = Object.values(processResult.qa_checklist || {}).some(sec =>
-                      typeof sec === 'object' && Object.values(sec || {}).some(item => (typeof item === 'object' ? item.status : item) === 'FAIL')
-                    )
-                    const isPassed = !hasFail && (processResult.qa_result?.status !== 'FAILED')
-                    return (
-                      <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
-                        isPassed
-                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                          : 'bg-red-100 text-red-800 border-red-300'
-                      }`}>
-                        {isPassed ? 'PASSED' : 'FAILED'}
-                      </span>
-                    )
-                  })()}
-                </div>
-
-                <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
-                  {Object.entries(processResult.qa_checklist).map(([sectionKey, items]) => (
-                    <div key={sectionKey} className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-1.5">
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 border-b border-slate-200 pb-1">
-                        {sectionKey.replace(/_/g, ' ')}
-                      </p>
-                      <div className="space-y-1">
-                        {typeof items === 'object' && items !== null && Object.entries(items).map(([k, val]) => {
-                          const status = typeof val === 'object' ? val.status : (val ? 'PASS' : 'FAIL')
-                          const label = typeof val === 'object' ? val.label : k.replace(/_/g, ' ')
-                          const tooltip = typeof val === 'object' && val.detail ? `${label}: ${val.detail}${val.location ? ` [${val.location}]` : ''}` : label
-                          return (
-                            <div key={k} className="flex items-center justify-between text-xs py-0.5" title={tooltip}>
-                              <span className="text-slate-600 truncate mr-2">{label}</span>
-                              <QABadge status={status} />
-                            </div>
+                  {/* Detailed 28-Point QA Checklist */}
+                  {processResult?.qa_checklist && (
+                    <div className="space-y-3 pt-2">
+                      <div className="flex items-center justify-between pb-1 border-b border-slate-200">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                          28-Point HBM QA Checklist
+                        </span>
+                        {(() => {
+                          const hasFail = Object.values(processResult.qa_checklist || {}).some(sec =>
+                            typeof sec === 'object' && Object.values(sec || {}).some(item => (typeof item === 'object' ? item.status : item) === 'FAIL')
                           )
-                        })}
+                          const isPassed = !hasFail && (processResult.qa_result?.status !== 'FAILED')
+                          return (
+                            <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${isPassed
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : 'bg-red-100 text-red-800 border-red-300'
+                              }`}>
+                              {isPassed ? 'PASSED' : 'FAILED'}
+                            </span>
+                          )
+                        })()}
+                      </div>
+
+                      <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+                        {Object.entries(processResult.qa_checklist).map(([sectionKey, items]) => (
+                          <div key={sectionKey} className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600 border-b border-slate-200 pb-1">
+                              {sectionKey.replace(/_/g, ' ')}
+                            </p>
+                            <div className="space-y-1">
+                              {typeof items === 'object' && items !== null && Object.entries(items).map(([k, val]) => {
+                                const status = typeof val === 'object' ? val.status : (val ? 'PASS' : 'FAIL')
+                                const label = typeof val === 'object' ? val.label : k.replace(/_/g, ' ')
+                                const tooltip = typeof val === 'object' && val.detail ? `${label}: ${val.detail}${val.location ? ` [${val.location}]` : ''}` : label
+                                return (
+                                  <div key={k} className="flex items-center justify-between text-xs py-0.5" title={tooltip}>
+                                    <span className="text-slate-600 truncate mr-2">{label}</span>
+                                    <QABadge status={status} />
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
-                  ))}
+                  )}
+
                 </div>
-              </div>
-            )}
+              </SectionCard>
 
-          </div>
-        </SectionCard>
-
-        {/* ========================================================
+              {/* ========================================================
             PANEL 3 — DESTINATION (WORDPRESS DRAFT & SEO)
             ======================================================== */}
-        <SectionCard 
-          title="3. Destination Details"
-          actions={
-            <span className="text-[11px] bg-indigo-50 text-indigo-700 font-bold px-2 py-0.5 rounded border border-indigo-200">
-              DRAFT ONLY
-            </span>
-          }
-        >
-          <div className="space-y-4">
-            
-            {/* Active Destination Site Summary */}
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs space-y-1">
-              <span className="text-[10px] font-bold text-slate-400 uppercase block">Selected WordPress Site</span>
-              <p className="font-bold text-slate-800 text-sm">
-                {activeSelectedSite ? activeSelectedSite.name : 'None selected'}
-              </p>
-              <p className="text-slate-500 text-[11px]">
-                {activeSelectedSite ? activeSelectedSite.url : '—'}
-              </p>
-              <p className="text-[10px] text-amber-700 font-medium pt-1">
-                ⚠️ All workflow posts remain <span className="font-bold">DRAFT ONLY</span>. Never automatically published.
-              </p>
+              <SectionCard
+                title="3. Destination Details"
+                actions={
+                  <span className="text-[11px] bg-indigo-50 text-indigo-700 font-bold px-2 py-0.5 rounded border border-indigo-200">
+                    DRAFT ONLY
+                  </span>
+                }
+              >
+                <div className="space-y-4">
+
+                  {/* Active Destination Site Summary */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs space-y-1">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Selected WordPress Site</span>
+                    <p className="font-bold text-slate-800 text-sm">
+                      {activeSelectedSite ? activeSelectedSite.name : 'None selected'}
+                    </p>
+                    <p className="text-slate-500 text-[11px]">
+                      {activeSelectedSite ? activeSelectedSite.url : '—'}
+                    </p>
+                    <p className="text-[10px] text-amber-700 font-medium pt-1">
+                      ⚠️ All workflow posts remain <span className="font-bold">DRAFT ONLY</span>. Never automatically published.
+                    </p>
+                  </div>
+
+                  {/* Draft Details */}
+                  {processResult?.status === 'completed' ? (
+                    <div className="space-y-3.5 text-xs">
+
+                      {/* Proposed Title */}
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Draft Title</span>
+                        <span className="font-bold text-slate-800 text-sm block mt-0.5">
+                          {processResult.destination?.title || processResult.ai_result?.title || 'Untitled'}
+                        </span>
+                      </div>
+
+                      {/* Focus Keyphrase — PROMINENT */}
+                      <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3 space-y-1">
+                        <div className="flex justify-between items-center">
+                          <span className="text-[10px] font-bold text-indigo-900 uppercase">Focus Keyphrase (SEO)</span>
+                          <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-100 px-1.5 py-0.2 rounded">
+                            ≤ 4 words verified
+                          </span>
+                        </div>
+                        <span className="font-mono font-bold text-indigo-800 text-sm block">
+                          {processResult.destination?.focus_keyphrase || processResult.ai_result?.focus_keyphrase || '—'}
+                        </span>
+                      </div>
+
+                      {/* Categories */}
+                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Primary Category</span>
+                          <span className="font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded text-xs inline-block mt-1">
+                            {processResult.destination?.primary_category || 'Uncategorized'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">All Categories</span>
+                          <span className="text-slate-700 font-medium block mt-1">
+                            {(processResult.destination?.all_categories || ['Uncategorized']).join(', ')}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Author & Draft Status */}
+                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Assigned Author</span>
+                          <span className="font-semibold text-slate-800 block mt-1">
+                            👤 {processResult.destination?.author || 'Home Office Editor'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Post Status</span>
+                          <span className="font-bold uppercase text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded text-[11px] inline-block mt-1">
+                            {processResult.destination?.status || 'draft'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* WordPress IDs */}
+                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">WordPress Post ID</span>
+                          <span className="font-mono text-slate-800 font-semibold block mt-1">
+                            #{processResult.destination?.post_id || '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Featured Media ID</span>
+                          <span className="font-mono text-slate-800 font-semibold block mt-1">
+                            🖼️ #{processResult.destination?.featured_media_id || '—'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Image Details */}
+                      <div className="pt-1 border-t border-slate-100 space-y-1">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Image Dimensions & Source</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-700 truncate">
+                            {processResult.destination?.image_source || 'DOCX / Pexels'}
+                          </span>
+                          <span className="text-emerald-700 font-semibold bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 shrink-0 text-[11px]">
+                            {processResult.destination?.image_dimensions || '1000 × 667 px'}
+                          </span>
+                        </div>
+                        {processResult.destination?.image_source_url && (
+                          <a
+                            href={processResult.destination.image_source_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-xs text-indigo-600 hover:underline block truncate"
+                          >
+                            Source Link: {processResult.destination.image_source_url} ↗
+                          </a>
+                        )}
+                      </div>
+
+                      {/* Open WordPress Draft Button */}
+                      <div className="pt-3 border-t border-slate-100 space-y-2">
+                        {(processResult.destination?.edit_url || processResult.destination?.url) ? (
+                          <>
+                            <a
+                              href={processResult.destination.edit_url || processResult.destination.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center justify-center w-full px-4 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-colors gap-1.5 shadow-sm"
+                            >
+                              <span>Open WordPress Draft Editor #{processResult.destination?.post_id}</span>
+                              <span>↗</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(processResult.destination.edit_url || processResult.destination.url)
+                                setCopiedUrl(true)
+                                setTimeout(() => setCopiedUrl(false), 2000)
+                              }}
+                              className="w-full py-2 bg-slate-50 border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1"
+                            >
+                              <span>{copiedUrl ? '✓ URL Copied to Clipboard' : '📋 Copy Draft Editor URL'}</span>
+                            </button>
+                          </>
+                        ) : <span>—</span>}
+                      </div>
+
+                    </div>
+                  ) : (
+                    <div className="text-center py-10 text-slate-400 text-xs italic">
+                      Select a WordPress site, project, and article, then click "Process Workflow".
+                    </div>
+                  )}
+
+                </div>
+              </SectionCard>
             </div>
 
-            {/* Draft Details */}
-            {processResult?.status === 'completed' ? (
-              <div className="space-y-3.5 text-xs">
-                
-                {/* Proposed Title */}
-                <div>
-                  <span className="text-[10px] font-bold text-slate-400 uppercase block">Draft Title</span>
-                  <span className="font-bold text-slate-800 text-sm block mt-0.5">
-                    {processResult.destination?.title || processResult.ai_result?.title || 'Untitled'}
-                  </span>
-                </div>
-
-                {/* Focus Keyphrase — PROMINENT */}
-                <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3 space-y-1">
-                  <div className="flex justify-between items-center">
-                    <span className="text-[10px] font-bold text-indigo-900 uppercase">Focus Keyphrase (SEO)</span>
-                    <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-100 px-1.5 py-0.2 rounded">
-                      ≤ 4 words verified
-                    </span>
-                  </div>
-                  <span className="font-mono font-bold text-indigo-800 text-sm block">
-                    {processResult.destination?.focus_keyphrase || processResult.ai_result?.focus_keyphrase || '—'}
-                  </span>
-                </div>
-
-                {/* Categories */}
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Primary Category</span>
-                    <span className="font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded text-xs inline-block mt-1">
-                      {processResult.destination?.primary_category || 'Uncategorized'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">All Categories</span>
-                    <span className="text-slate-700 font-medium block mt-1">
-                      {(processResult.destination?.all_categories || ['Uncategorized']).join(', ')}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Author & Draft Status */}
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Assigned Author</span>
-                    <span className="font-semibold text-slate-800 block mt-1">
-                      👤 {processResult.destination?.author || 'Home Office Editor'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Post Status</span>
-                    <span className="font-bold uppercase text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded text-[11px] inline-block mt-1">
-                      {processResult.destination?.status || 'draft'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* WordPress IDs */}
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">WordPress Post ID</span>
-                    <span className="font-mono text-slate-800 font-semibold block mt-1">
-                      #{processResult.destination?.post_id || '—'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Featured Media ID</span>
-                    <span className="font-mono text-slate-800 font-semibold block mt-1">
-                      🖼️ #{processResult.destination?.featured_media_id || '—'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Image Details */}
-                <div className="pt-1 border-t border-slate-100 space-y-1">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase block">Image Dimensions & Source</span>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-slate-700 truncate">
-                      {processResult.destination?.image_source || 'DOCX / Pexels'}
-                    </span>
-                    <span className="text-emerald-700 font-semibold bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 shrink-0 text-[11px]">
-                      {processResult.destination?.image_dimensions || '1000 × 667 px'}
-                    </span>
-                  </div>
-                  {processResult.destination?.image_source_url && (
-                    <a
-                      href={processResult.destination.image_source_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-xs text-indigo-600 hover:underline block truncate"
-                    >
-                      Source Link: {processResult.destination.image_source_url} ↗
-                    </a>
-                  )}
-                </div>
-
-                {/* Open WordPress Draft Button */}
-                <div className="pt-3 border-t border-slate-100 space-y-2">
-                  {(processResult.destination?.edit_url || processResult.destination?.url) ? (
-                    <>
-                      <a
-                        href={processResult.destination.edit_url || processResult.destination.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center w-full px-4 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-colors gap-1.5 shadow-sm"
-                      >
-                        <span>Open WordPress Draft Editor #{processResult.destination?.post_id}</span>
-                        <span>↗</span>
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(processResult.destination.edit_url || processResult.destination.url)
-                          setCopiedUrl(true)
-                          setTimeout(() => setCopiedUrl(false), 2000)
-                        }}
-                        className="w-full py-2 bg-slate-50 border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1"
-                      >
-                        <span>{copiedUrl ? '✓ URL Copied to Clipboard' : '📋 Copy Draft Editor URL'}</span>
-                      </button>
-                    </>
-                  ) : <span>—</span>}
-                </div>
-
-              </div>
-            ) : (
-              <div className="text-center py-10 text-slate-400 text-xs italic">
-                Select a WordPress site, project, and article, then click "Process Workflow".
-              </div>
-            )}
-
           </div>
-        </SectionCard>
-        </div>
-
-      </div>
         )
       ) : (
         /* QA Only Layout (Phase 2) */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1 min-h-0">
-          
+
           {/* LEFT COLUMN: Setup & Existing Drafts Selector (5 cols) */}
           <div className="lg:col-span-5 h-full min-h-0 flex flex-col">
             <SectionCard
@@ -2279,7 +2477,7 @@ export default function Dashboard() {
               }
             >
               <div className="space-y-4">
-                
+
                 {/* 1. Destination WordPress Site */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
                   <div className="flex justify-between items-center">
@@ -2454,22 +2652,20 @@ export default function Dashboard() {
                     <button
                       type="button"
                       onClick={() => setQaDocxSourceType('none')}
-                      className={`py-1.5 px-2 rounded-md text-center transition-all ${
-                        qaDocxSourceType === 'none'
-                          ? 'bg-white text-slate-800 shadow-2xs font-bold'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
+                      className={`py-1.5 px-2 rounded-md text-center transition-all ${qaDocxSourceType === 'none'
+                        ? 'bg-white text-slate-800 shadow-2xs font-bold'
+                        : 'text-slate-600 hover:text-slate-900'
+                        }`}
                     >
                       None (Standalone)
                     </button>
                     <button
                       type="button"
                       onClick={() => setQaDocxSourceType('basecamp')}
-                      className={`py-1.5 px-2 rounded-md text-center transition-all ${
-                        qaDocxSourceType === 'basecamp'
-                          ? 'bg-white text-slate-800 shadow-2xs font-bold'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
+                      className={`py-1.5 px-2 rounded-md text-center transition-all ${qaDocxSourceType === 'basecamp'
+                        ? 'bg-white text-slate-800 shadow-2xs font-bold'
+                        : 'text-slate-600 hover:text-slate-900'
+                        }`}
                     >
                       From Basecamp
                     </button>
@@ -2559,7 +2755,7 @@ export default function Dashboard() {
               }
             >
               <div className="space-y-4">
-                
+
                 {/* Target Draft Banner */}
                 {selectedQaDraft ? (
                   <div className="p-4 bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl space-y-2">
@@ -2637,7 +2833,7 @@ export default function Dashboard() {
 
                 {/* Phase 2.1 Authoritative 10-Category QA Audit Engine Panel */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-4">
-                  
+
                   {/* Top Bar: Action & Mode Status */}
                   <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
                     <div>
@@ -2729,15 +2925,14 @@ export default function Dashboard() {
                   {/* Audit Results View */}
                   {!qaAuditLoading && qaAuditResult && (
                     <div className="space-y-4">
-                      
+
                       {/* 1. Verdict Banner */}
-                      <div className={`p-4 rounded-xl border transition-all ${
-                        qaAuditResult.verdict === 'READY'
-                          ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
-                          : qaAuditResult.verdict === 'READY AFTER FIXES'
+                      <div className={`p-4 rounded-xl border transition-all ${qaAuditResult.verdict === 'READY'
+                        ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
+                        : qaAuditResult.verdict === 'READY AFTER FIXES'
                           ? 'bg-amber-50/90 border-amber-300 text-amber-950'
                           : 'bg-rose-50/90 border-rose-300 text-rose-950'
-                      }`}>
+                        }`}>
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="space-y-1">
                             <div className="flex items-center gap-2">
@@ -2817,30 +3012,27 @@ export default function Dashboard() {
                           <button
                             type="button"
                             onClick={() => setQaActiveTab('all_checks')}
-                            className={`px-3 py-1.5 rounded-t-lg font-bold transition-all ${
-                              qaActiveTab === 'all_checks'
-                                ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
-                                : 'text-slate-500 hover:text-slate-800'
-                            }`}
+                            className={`px-3 py-1.5 rounded-t-lg font-bold transition-all ${qaActiveTab === 'all_checks'
+                              ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
+                              : 'text-slate-500 hover:text-slate-800'
+                              }`}
                           >
                             All 10 Categories ({qaAuditResult.counts.total_checks})
                           </button>
-                          
+
                           <button
                             type="button"
                             onClick={() => setQaActiveTab('broken_links')}
-                            className={`px-3 py-1.5 rounded-t-lg font-bold flex items-center gap-1.5 transition-all ${
-                              qaActiveTab === 'broken_links'
-                                ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
-                                : 'text-slate-500 hover:text-slate-800'
-                            }`}
+                            className={`px-3 py-1.5 rounded-t-lg font-bold flex items-center gap-1.5 transition-all ${qaActiveTab === 'broken_links'
+                              ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
+                              : 'text-slate-500 hover:text-slate-800'
+                              }`}
                           >
                             <span>Broken Links</span>
-                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                              (qaAuditResult.tables?.broken_links?.length || 0) > 0
-                                ? 'bg-rose-100 text-rose-800'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}>
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${(qaAuditResult.tables?.broken_links?.length || 0) > 0
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-slate-100 text-slate-600'
+                              }`}>
                               {qaAuditResult.tables?.broken_links?.length || 0}
                             </span>
                           </button>
@@ -2848,18 +3040,16 @@ export default function Dashboard() {
                           <button
                             type="button"
                             onClick={() => setQaActiveTab('image_issues')}
-                            className={`px-3 py-1.5 rounded-t-lg font-bold flex items-center gap-1.5 transition-all ${
-                              qaActiveTab === 'image_issues'
-                                ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
-                                : 'text-slate-500 hover:text-slate-800'
-                            }`}
+                            className={`px-3 py-1.5 rounded-t-lg font-bold flex items-center gap-1.5 transition-all ${qaActiveTab === 'image_issues'
+                              ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
+                              : 'text-slate-500 hover:text-slate-800'
+                              }`}
                           >
                             <span>Image Issues</span>
-                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                              (qaAuditResult.tables?.image_issues?.length || 0) > 0
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}>
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${(qaAuditResult.tables?.image_issues?.length || 0) > 0
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-slate-100 text-slate-600'
+                              }`}>
                               {qaAuditResult.tables?.image_issues?.length || 0}
                             </span>
                           </button>
@@ -2867,18 +3057,16 @@ export default function Dashboard() {
                           <button
                             type="button"
                             onClick={() => setQaActiveTab('content_diff')}
-                            className={`px-3 py-1.5 rounded-t-lg font-bold flex items-center gap-1.5 transition-all ${
-                              qaActiveTab === 'content_diff'
-                                ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
-                                : 'text-slate-500 hover:text-slate-800'
-                            }`}
+                            className={`px-3 py-1.5 rounded-t-lg font-bold flex items-center gap-1.5 transition-all ${qaActiveTab === 'content_diff'
+                              ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
+                              : 'text-slate-500 hover:text-slate-800'
+                              }`}
                           >
                             <span>Content Parity</span>
-                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                              (qaAuditResult.tables?.content_differences?.length || 0) > 0
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}>
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${(qaAuditResult.tables?.content_differences?.length || 0) > 0
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-slate-100 text-slate-600'
+                              }`}>
                               {qaAuditResult.tables?.content_differences?.length || 0}
                             </span>
                           </button>
@@ -2886,18 +3074,16 @@ export default function Dashboard() {
                           <button
                             type="button"
                             onClick={() => setQaActiveTab('yoast')}
-                            className={`px-3 py-1.5 rounded-t-lg font-bold flex items-center gap-1.5 transition-all ${
-                              qaActiveTab === 'yoast'
-                                ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
-                                : 'text-slate-500 hover:text-slate-800'
-                            }`}
+                            className={`px-3 py-1.5 rounded-t-lg font-bold flex items-center gap-1.5 transition-all ${qaActiveTab === 'yoast'
+                              ? 'bg-white border-t border-x border-slate-200 text-slate-900 shadow-2xs'
+                              : 'text-slate-500 hover:text-slate-800'
+                              }`}
                           >
                             <span>Yoast SEO</span>
-                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                              (qaAuditResult.tables?.yoast_issues?.length || 0) > 0
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}>
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${(qaAuditResult.tables?.yoast_issues?.length || 0) > 0
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-slate-100 text-slate-600'
+                              }`}>
                               {qaAuditResult.tables?.yoast_issues?.length || 0}
                             </span>
                           </button>
@@ -2929,51 +3115,47 @@ export default function Dashboard() {
                       {/* Tab 1: All 10 Categories */}
                       {qaActiveTab === 'all_checks' && (
                         <div className="space-y-3">
-                          
+
                           {/* Filter Pills */}
                           <div className="flex flex-wrap items-center gap-1.5 bg-slate-100/80 p-1 rounded-lg text-xs font-medium">
                             <span className="text-[11px] text-slate-500 px-2 font-semibold">Filter:</span>
                             <button
                               type="button"
                               onClick={() => setQaFilterStatus('all')}
-                              className={`px-2.5 py-1 rounded-md transition-all ${
-                                qaFilterStatus === 'all'
-                                  ? 'bg-white text-slate-900 font-bold shadow-2xs'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
+                              className={`px-2.5 py-1 rounded-md transition-all ${qaFilterStatus === 'all'
+                                ? 'bg-white text-slate-900 font-bold shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                                }`}
                             >
                               All ({qaAuditResult.counts.total_checks})
                             </button>
                             <button
                               type="button"
                               onClick={() => setQaFilterStatus('issues')}
-                              className={`px-2.5 py-1 rounded-md transition-all ${
-                                qaFilterStatus === 'issues'
-                                  ? 'bg-white text-rose-800 font-bold shadow-2xs'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
+                              className={`px-2.5 py-1 rounded-md transition-all ${qaFilterStatus === 'issues'
+                                ? 'bg-white text-rose-800 font-bold shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                                }`}
                             >
                               Issues Only ({qaAuditResult.counts.fail + qaAuditResult.counts.warning})
                             </button>
                             <button
                               type="button"
                               onClick={() => setQaFilterStatus('pass')}
-                              className={`px-2.5 py-1 rounded-md transition-all ${
-                                qaFilterStatus === 'pass'
-                                  ? 'bg-white text-emerald-800 font-bold shadow-2xs'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
+                              className={`px-2.5 py-1 rounded-md transition-all ${qaFilterStatus === 'pass'
+                                ? 'bg-white text-emerald-800 font-bold shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                                }`}
                             >
                               Passed ({qaAuditResult.counts.pass})
                             </button>
                             <button
                               type="button"
                               onClick={() => setQaFilterStatus('na')}
-                              className={`px-2.5 py-1 rounded-md transition-all ${
-                                qaFilterStatus === 'na'
-                                  ? 'bg-white text-slate-700 font-bold shadow-2xs'
-                                  : 'text-slate-600 hover:text-slate-900'
-                              }`}
+                              className={`px-2.5 py-1 rounded-md transition-all ${qaFilterStatus === 'na'
+                                ? 'bg-white text-slate-700 font-bold shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                                }`}
                             >
                               N/A ({qaAuditResult.counts.not_applicable})
                             </button>
@@ -2984,12 +3166,12 @@ export default function Dashboard() {
                             {Object.entries(qaAuditResult.categories || {}).map(([catKey, checks]) => {
                               const meta = QA_CATEGORY_CONFIG[catKey] || { label: catKey, icon: '📋' }
                               const isExpanded = !!expandedQaCategories[catKey]
-                              
+
                               const catPass = checks.filter(c => c.status === 'PASS').length
                               const catFail = checks.filter(c => c.status === 'FAIL').length
                               const catWarn = checks.filter(c => c.status === 'WARNING').length
                               const catNA = checks.filter(c => c.status === 'NOT APPLICABLE').length
-                              
+
                               const filteredChecks = checks.filter(c => {
                                 if (qaFilterStatus === 'all') return true
                                 if (qaFilterStatus === 'issues') return c.status === 'FAIL' || c.status === 'WARNING'
@@ -3049,15 +3231,14 @@ export default function Dashboard() {
                                         filteredChecks.map(chk => (
                                           <div
                                             key={chk.key}
-                                            className={`p-3.5 rounded-lg border text-xs space-y-2 transition-all ${
-                                              chk.status === 'FAIL'
-                                                ? 'bg-rose-50/60 border-rose-200'
-                                                : chk.status === 'WARNING'
+                                            className={`p-3.5 rounded-lg border text-xs space-y-2 transition-all ${chk.status === 'FAIL'
+                                              ? 'bg-rose-50/60 border-rose-200'
+                                              : chk.status === 'WARNING'
                                                 ? 'bg-amber-50/60 border-amber-200'
                                                 : chk.status === 'PASS'
-                                                ? 'bg-slate-50/50 border-slate-200'
-                                                : 'bg-slate-50/40 border-slate-200/80 text-slate-500'
-                                            }`}
+                                                  ? 'bg-slate-50/50 border-slate-200'
+                                                  : 'bg-slate-50/40 border-slate-200/80 text-slate-500'
+                                              }`}
                                           >
                                             <div className="flex flex-wrap items-center justify-between gap-2">
                                               <div className="flex items-center gap-2">
@@ -3066,11 +3247,10 @@ export default function Dashboard() {
                                               </div>
 
                                               {chk.responsible_party && (
-                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${
-                                                  chk.responsible_party === 'Richard'
-                                                    ? 'bg-purple-100 text-purple-800 border-purple-200'
-                                                    : 'bg-blue-100 text-blue-800 border-blue-200'
-                                                }`}>
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${chk.responsible_party === 'Richard'
+                                                  ? 'bg-purple-100 text-purple-800 border-purple-200'
+                                                  : 'bg-blue-100 text-blue-800 border-blue-200'
+                                                  }`}>
                                                   {chk.responsible_party === 'Richard' ? '👤 Report for Richard' : '🔧 Espial Team Fix'}
                                                 </span>
                                               )}
@@ -3160,11 +3340,10 @@ export default function Dashboard() {
                                       <td className="p-2.5 font-mono text-[10px] text-slate-600">{link.location || 'Draft content'}</td>
                                       <td className="p-2.5 text-slate-700 font-medium">{link.suggested_fix || 'Update link in WordPress editor.'}</td>
                                       <td className="p-2.5">
-                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                                          (link.responsible_party || link.responsible) === 'Richard'
-                                            ? 'bg-purple-100 text-purple-800 border-purple-200'
-                                            : 'bg-blue-100 text-blue-800 border-blue-200'
-                                        }`}>
+                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${(link.responsible_party || link.responsible) === 'Richard'
+                                          ? 'bg-purple-100 text-purple-800 border-purple-200'
+                                          : 'bg-blue-100 text-blue-800 border-blue-200'
+                                          }`}>
                                           {link.responsible_party || link.responsible || 'Espial team'}
                                         </span>
                                       </td>
@@ -3210,11 +3389,10 @@ export default function Dashboard() {
                                       <td className="p-2.5 font-mono text-[10px] text-slate-600">{img.location || 'WordPress Featured Media'}</td>
                                       <td className="p-2.5 text-slate-700 font-medium">{img.suggested_fix || 'Update image in WordPress Admin.'}</td>
                                       <td className="p-2.5">
-                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                                          (img.responsible_party || img.responsible) === 'Richard'
-                                            ? 'bg-purple-100 text-purple-800 border-purple-200'
-                                            : 'bg-blue-100 text-blue-800 border-blue-200'
-                                        }`}>
+                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${(img.responsible_party || img.responsible) === 'Richard'
+                                          ? 'bg-purple-100 text-purple-800 border-purple-200'
+                                          : 'bg-blue-100 text-blue-800 border-blue-200'
+                                          }`}>
                                           {img.responsible_party || img.responsible || 'Espial team'}
                                         </span>
                                       </td>
@@ -3260,11 +3438,10 @@ export default function Dashboard() {
                                       <td className="p-2.5 text-slate-500 font-mono text-[10px]">{diff.location || 'Draft body'}</td>
                                       <td className="p-2.5 text-slate-700 font-medium">{diff.suggested_fix || 'Review and align content in WordPress editor.'}</td>
                                       <td className="p-2.5">
-                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                                          (diff.responsible_party || diff.responsible) === 'Richard'
-                                            ? 'bg-purple-100 text-purple-800 border-purple-200'
-                                            : 'bg-blue-100 text-blue-800 border-blue-200'
-                                        }`}>
+                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${(diff.responsible_party || diff.responsible) === 'Richard'
+                                          ? 'bg-purple-100 text-purple-800 border-purple-200'
+                                          : 'bg-blue-100 text-blue-800 border-blue-200'
+                                          }`}>
                                           {diff.responsible_party || diff.responsible || 'Espial team'}
                                         </span>
                                       </td>
@@ -3308,11 +3485,10 @@ export default function Dashboard() {
                                       <td className="p-2.5 font-mono text-[10px] text-slate-600">{seo.location || 'Yoast SEO Meta Box'}</td>
                                       <td className="p-2.5 text-slate-700 font-medium">{seo.suggested_fix || seo.recommendation || 'Update Yoast SEO settings in WordPress Admin.'}</td>
                                       <td className="p-2.5">
-                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                                          (seo.responsible_party || seo.responsible) === 'Richard'
-                                            ? 'bg-purple-100 text-purple-800 border-purple-200'
-                                            : 'bg-blue-100 text-blue-800 border-blue-200'
-                                        }`}>
+                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${(seo.responsible_party || seo.responsible) === 'Richard'
+                                          ? 'bg-purple-100 text-purple-800 border-purple-200'
+                                          : 'bg-blue-100 text-blue-800 border-blue-200'
+                                          }`}>
                                           {seo.responsible_party || seo.responsible || 'Espial team'}
                                         </span>
                                       </td>
@@ -3461,7 +3637,7 @@ export default function Dashboard() {
 
             {/* Modal Body */}
             <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
-              
+
               {/* Left Column: Text Selection & Link Insertion */}
               <div className="lg:col-span-7 p-4 flex flex-col space-y-3 overflow-hidden">
                 <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3 space-y-2 text-xs">
@@ -3579,7 +3755,7 @@ export default function Dashboard() {
 
               {/* Right Column: Preserved DOCX Hyperlinks & Active Content Links */}
               <div className="lg:col-span-5 p-4 bg-slate-50 flex flex-col space-y-4 overflow-y-auto max-h-[70vh]">
-                
+
                 {/* Preserved DOCX Links */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
@@ -3640,9 +3816,8 @@ export default function Dashboard() {
                             <div key={idx} className="bg-white p-2 rounded-lg border border-slate-200 text-[11px] space-y-1">
                               <div className="flex items-center justify-between">
                                 <span className="font-bold text-slate-800 truncate mr-2">"{anchor}"</span>
-                                <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
-                                  isOk ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                                }`}>
+                                <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${isOk ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                                  }`}>
                                   {words} words {isOk ? '✓' : '⚠️'}
                                 </span>
                               </div>

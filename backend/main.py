@@ -10,6 +10,7 @@ import models.wordpress_site  # noqa: F401
 import models.report  # noqa: F401
 import models.employee  # noqa: F401
 import models.activity_log  # noqa: F401
+import models.wp_worker  # noqa: F401
 
 from api.routes.health import router as health_router
 from api.routes.auth import router as auth_router
@@ -21,6 +22,7 @@ from api.routes.images import router as images_router
 from api.routes.qa import router as qa_router
 from api.routes.wizard import router as wizard_router
 from api.routes.activity_logs import router as activity_logs_router
+from api.routes.wp_worker import router as wp_worker_router
 import services.site_service as site_service
 
 
@@ -52,6 +54,7 @@ def create_app() -> FastAPI:
     app.include_router(qa_router)
     app.include_router(wizard_router)
     app.include_router(activity_logs_router)
+    app.include_router(wp_worker_router)
 
     from api.routes.auth import get_current_admin
     from api.routes.activity_logs import get_activity_employees

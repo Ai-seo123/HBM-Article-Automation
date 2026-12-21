@@ -33,6 +33,7 @@ IMPORTANT RULES:
 import base64
 import html
 import io
+import base64
 import json
 import logging
 import os
@@ -46,6 +47,7 @@ import services.basecamp as bc_service
 import services.basecamp_parser as bc_parser
 import services.documents as doc_service
 import services.wordpress as wp_service
+import services.wp_worker_service as wp_worker_service
 import services.gemini as gemini_service
 import services.yoast as yoast_service
 import services.image_service as image_service
@@ -1573,10 +1575,55 @@ async def _process_internal(
 
         # Safety check on destination URL
         site_url_lower = site_url.lower()
-        if "homebusinessmag.com" in site_url_lower:
-            return _error_result("Security Violation: Draft creation on homebusinessmag.com is strictly prohibited.", stages, stage_statuses=stage_statuses)
-        if "espialsolutions.com" not in site_url_lower:
-            return _error_result("Security Violation: Draft creation is strictly restricted to https://espialsolutions.com.", stages, stage_statuses=stage_statuses)
+        is_hbm_browser_target = "homebusinessmag.com" in site_url_lower
+        if not is_hbm_browser_target and "espialsolutions.com" not in site_url_lower:
+            return _error_result("Security Violation: Draft creation is strictly restricted to https://espialsolutions.com or https://homebusinessmag.com (via Local Playwright Worker).", stages, stage_statuses=stage_statuses)
+
+        if is_hbm_browser_target:
+            from core.database import SessionLocal
+            _wdb = SessionLocal()
+            try:
+                _emp_id = bc_service.get_current_employee_id() or 1
+                _idem = f"{_emp_id}:{project_id}:{message_id}:{attachment_id}"
+                _job = wp_worker_service.create_or_get_job(
+                    _wdb, _emp_id, idempotency_key=_idem, target_url="https://homebusinessmag.com"
+                )
+                if _job.status == "completed" and _job.wp_post_id:
+                    return {
+                        "status": "duplicate",
+                        "duplicate": True,
+                        "existing_post": {
+                            "id": _job.wp_post_id,
+                            "title": "Existing HBM Draft",
+                            "status": _job.wp_post_status or "draft",
+                            "url": _job.draft_url,
+                            "edit_url": _job.edit_url,
+                        },
+                        "duplicate_result": {
+                            "status": "DUPLICATE FOUND",
+                            "reason": f"HBM Draft already created (Post ID: {_job.wp_post_id}).",
+                        },
+                        "stages": stages + [f"Duplicate detected: HBM Draft Post ID {_job.wp_post_id} already exists."],
+                        "stage_statuses": stage_statuses,
+                    }
+                if _job.status in ("queued", "awaiting_login", "creating_draft"):
+                    return {
+                        "status": "awaiting_wp_login",
+                        "paused_step": "wp_login",
+                        "wp_login_job_id": _job.id,
+                        "session_id": eff_session_id,
+                        "error": "Please log in to HomeBusinessMag WordPress to continue.",
+                        "stages": stages,
+                        "stage_statuses": stage_statuses,
+                    }
+                if _job.status in ("failed", "cancelled", "timeout"):
+                    return _error_result(
+                        _job.error_message or f"WordPress browser login {_job.status}.",
+                        stages,
+                        stage_statuses=stage_statuses,
+                    )
+            finally:
+                _wdb.close()
 
         project_name = session_data.get("project_name", f"Project #{project_id}")
         article_title = session_data["article_title"]
@@ -1651,10 +1698,55 @@ async def _process_internal(
 
         # Safety check on destination URL
         site_url_lower = site_url.lower()
-        if "homebusinessmag.com" in site_url_lower:
-            return _error_result("Security Violation: Draft creation on homebusinessmag.com is strictly prohibited.", stages, stage_statuses=stage_statuses)
-        if "espialsolutions.com" not in site_url_lower:
-            return _error_result("Security Violation: Draft creation is strictly restricted to https://espialsolutions.com.", stages, stage_statuses=stage_statuses)
+        is_hbm_browser_target = "homebusinessmag.com" in site_url_lower
+        if not is_hbm_browser_target and "espialsolutions.com" not in site_url_lower:
+            return _error_result("Security Violation: Draft creation is strictly restricted to https://espialsolutions.com or https://homebusinessmag.com (via Local Playwright Worker).", stages, stage_statuses=stage_statuses)
+
+        if is_hbm_browser_target:
+            from core.database import SessionLocal
+            _wdb = SessionLocal()
+            try:
+                _emp_id = bc_service.get_current_employee_id() or 1
+                _idem = f"{_emp_id}:{project_id}:{message_id}:{attachment_id}"
+                _job = wp_worker_service.create_or_get_job(
+                    _wdb, _emp_id, idempotency_key=_idem, target_url="https://homebusinessmag.com"
+                )
+                if _job.status == "completed" and _job.wp_post_id:
+                    return {
+                        "status": "duplicate",
+                        "duplicate": True,
+                        "existing_post": {
+                            "id": _job.wp_post_id,
+                            "title": "Existing HBM Draft",
+                            "status": _job.wp_post_status or "draft",
+                            "url": _job.draft_url,
+                            "edit_url": _job.edit_url,
+                        },
+                        "duplicate_result": {
+                            "status": "DUPLICATE FOUND",
+                            "reason": f"HBM Draft already created (Post ID: {_job.wp_post_id}).",
+                        },
+                        "stages": stages + [f"Duplicate detected: HBM Draft Post ID {_job.wp_post_id} already exists."],
+                        "stage_statuses": stage_statuses,
+                    }
+                if _job.status in ("queued", "awaiting_login", "creating_draft"):
+                    return {
+                        "status": "awaiting_wp_login",
+                        "paused_step": "wp_login",
+                        "wp_login_job_id": _job.id,
+                        "session_id": eff_session_id,
+                        "error": "Please log in to HomeBusinessMag WordPress to continue.",
+                        "stages": stages,
+                        "stage_statuses": stage_statuses,
+                    }
+                if _job.status in ("failed", "cancelled", "timeout"):
+                    return _error_result(
+                        _job.error_message or f"WordPress browser login {_job.status}.",
+                        stages,
+                        stage_statuses=stage_statuses,
+                    )
+            finally:
+                _wdb.close()
 
         stages.append(f"Destination WordPress site selected: {site_name} ({site_url})")
 
@@ -1802,21 +1894,29 @@ async def _process_internal(
         check_title = article_title or message_subject or doc_result["filename"]
         log.info("Checking WordPress for duplicate post: %r on %s", check_title, site_url)
 
-        try:
-            dup_result = await wp_service.check_duplicate(
-                title=check_title,
-                site_url=site_url,
-                username=site_user,
-                app_password=site_pwd,
-            )
-        except Exception as exc:
-            log.warning("Duplicate check error: %s", exc)
+        if is_hbm_browser_target:
             dup_result = {
                 "duplicate": False,
-                "unchecked": True,
-                "reason": str(exc),
+                "unchecked": False,
+                "reason": "Skipped backend REST duplicate check for HBM browser workflow.",
                 "existing_post": None,
             }
+        else:
+            try:
+                dup_result = await wp_service.check_duplicate(
+                    title=check_title,
+                    site_url=site_url,
+                    username=site_user,
+                    app_password=site_pwd,
+                )
+            except Exception as exc:
+                log.warning("Duplicate check error: %s", exc)
+                dup_result = {
+                    "duplicate": False,
+                    "unchecked": True,
+                    "reason": str(exc),
+                    "existing_post": None,
+                }
 
         unchecked_wp = dup_result.get("unchecked", False)
         is_duplicate = dup_result.get("duplicate", False)
@@ -2149,7 +2249,7 @@ async def _process_internal(
         # All DOCX embedded images go inline in the article body
         inline_candidates = embedded_images
 
-    if inline_candidates:
+    if inline_candidates and "homebusinessmag.com" not in site_url.lower():
         stages.append("Uploading DOCX inline images to WordPress media…")
         for img in inline_candidates:
             # Client requirement: Image width does not exceed 700 pixels, preserving original aspect ratio
@@ -2183,22 +2283,25 @@ async def _process_internal(
         final_featured_alt, focus_keyphrase,
     )
 
-    stages.append(f"Uploading featured image to WordPress media (alt: '{final_featured_alt[:60]}…')…")
-    media_res = await wp_service.upload_media(
-        filename=image_result["filename"],
-        content=image_result["image_bytes"],
-        content_type=image_result["content_type"],
-        alt_text=final_featured_alt,
-        image_title=image_meta.get("image_title", ""),
-        caption=image_meta.get("caption", ""),
-        source_url=image_result.get("source_url", ""),
-        site_url=site_url,
-        username=site_user,
-        app_password=site_pwd,
-    )
+    if "homebusinessmag.com" in site_url.lower():
+        media_res = {"status": "skipped", "reason": "HBM uses browser-session workflow; upload featured image in wp-admin draft."}
+    else:
+        stages.append(f"Uploading featured image to WordPress media (alt: '{final_featured_alt[:60]}…')…")
+        media_res = await wp_service.upload_media(
+            filename=image_result["filename"],
+            content=image_result["image_bytes"],
+            content_type=image_result["content_type"],
+            alt_text=final_featured_alt,
+            image_title=image_meta.get("image_title", ""),
+            caption=image_meta.get("caption", ""),
+            source_url=image_result.get("source_url", ""),
+            site_url=site_url,
+            username=site_user,
+            app_password=site_pwd,
+        )
     envato_status_dict["data"]["wordpress_media"] = media_res
 
-    if media_res.get("status") != "success":
+    if media_res.get("status") not in ("success", "skipped"):
         return _error_result(
             f"WordPress media upload {media_res.get('status')}: {media_res.get('error') or ''}",
             stages,
@@ -2208,7 +2311,10 @@ async def _process_internal(
             yoast_result=yoast_status_dict,
             envato_result=envato_status_dict,
         )
-    stages.append(f"Featured image uploaded to WordPress media: #{media_res.get('media_id')}.")
+    if media_res.get("status") == "success":
+        stages.append(f"Featured image uploaded to WordPress media: #{media_res.get('media_id')}.")
+    else:
+        stages.append("Featured image prepared for HBM browser draft.")
     stage_statuses["featured_image"] = "completed"
 
     try:
@@ -2255,21 +2361,78 @@ async def _process_internal(
 
     draft_metadata = {
         **ai_result,
-        "featured_media": media_res["media_id"],
+        "featured_media": media_res.get("media_id"),
         "category_primary": category_info.get("primary"),
         "category_featured": category_info.get("featured", False),
         "author_name": author_name,
         "author_id": author_id,
     }
 
-    draft_res = await wp_service.create_draft(
-        title=ai_result.get("title", "Untitled"),
-        content=ai_result.get("content", ""),
-        metadata=draft_metadata,
-        site_url=site_url,
-        username=site_user,
-        app_password=site_pwd,
-    )
+    if "homebusinessmag.com" in site_url.lower():
+        import asyncio
+        from core.database import SessionLocal
+        _wdb = SessionLocal()
+        try:
+            _emp_id = bc_service.get_current_employee_id() or 1
+            _idem = f"{_emp_id}:{project_id}:{message_id}:{attachment_id}"
+            _job = wp_worker_service.create_or_get_job(
+                _wdb, _emp_id, idempotency_key=_idem, target_url="https://homebusinessmag.com"
+            )
+            _draft_payload = {
+                "title": ai_result.get("title", article_title),
+                "content": ai_result.get("content", ""),
+                "slug": ai_result.get("slug", ""),
+                "excerpt": ai_result.get("excerpt", ""),
+                "category_primary": category_info.get("primary", ""),
+                "status": "draft",
+            }
+            if image_result and image_result.get("image_bytes"):
+                _draft_payload["featured_image"] = {
+                    "filename": image_result.get("filename", "featured.jpg"),
+                    "content_type": image_result.get("content_type", "image/jpeg"),
+                    "base64": base64.b64encode(image_result["image_bytes"]).decode("ascii"),
+                    "alt_text": final_featured_alt,
+                }
+            wp_worker_service.set_job_draft_payload(
+                _wdb,
+                _job.id,
+                _emp_id,
+                _draft_payload,
+            )
+            _cur = wp_worker_service.get_job(_wdb, _job.id, _emp_id)
+            if _cur and _cur.status == "completed":
+                draft_res = {
+                    "status": "success",
+                    "id": _cur.wp_post_id,
+                    "post_status": _cur.wp_post_status or "draft",
+                    "link": _cur.draft_url,
+                    "edit_url": _cur.edit_url,
+                }
+            else:
+                return {
+                    "status": "awaiting_wp_draft",
+                    "paused_step": "wp_draft",
+                    "wp_login_job_id": _job.id,
+                    "session_id": eff_session_id,
+                    "article": {"filename": doc_result["filename"], "character_count": doc_result["character_count"]},
+                    "ai_result": ai_result,
+                    "yoast_result": yoast_status_dict,
+                    "envato_result": envato_status_dict,
+                    "error": "Draft payload ready. Run the Continue HBM Workflow bookmarklet in your logged-in HomeBusinessMag tab.",
+                    "stages": stages,
+                    "stage_statuses": stage_statuses,
+                }
+        finally:
+            _wdb.close()
+    else:
+        draft_res = await wp_service.create_draft(
+            title=ai_result.get("title", "Untitled"),
+            content=ai_result.get("content", ""),
+            metadata=draft_metadata,
+            site_url=site_url,
+            username=site_user,
+            app_password=site_pwd,
+        )
     draft_status_dict = {"status": draft_res["status"], "error": draft_res.get("error"), "data": draft_res}
 
     if draft_res.get("status") != "success":
