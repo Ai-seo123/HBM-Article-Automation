@@ -216,11 +216,7 @@ def remove_forbidden_meta_words(text: str, focus_keyphrase: str = "") -> str:
         (r"\bto\s+manage\b", "managing"),
         (r"\bto\s+create\b", "creating"),
         (r"\bto\s+streamline\b", "streamlining"),
-        (r"\bto\s+discover\b", "discover"),
-        (r"\bto\s+explore\b", "explore"),
-        (r"\bto\s+learn\b", "learn"),
-        (r"\bto\s+master\b", "master"),
-        (r"\bto\s+understand\b", "understand"),
+        (r"\bto\s+understand\b", "understanding"),
         (r"\bto\s+secure\b", "securing"),
         (r"\bto\s+attract\b", "attracting"),
         (r"\bto\s+connect\b", "connecting"),
@@ -251,6 +247,8 @@ def remove_forbidden_meta_words(text: str, focus_keyphrase: str = "") -> str:
         (r"\bto\s+automate\b", "automating"),
         (r"\bto\s+reduce\b", "reducing"),
         (r"\bto\s+increase\b", "increasing"),
+        (r"\bto\s+compare\b", "comparing"),
+        (r"\bto\s+choose\b", "choosing"),
     ]
     for pat, repl in to_verb_map:
         s = re.sub(pat, repl, s, flags=re.IGNORECASE)
@@ -316,9 +314,6 @@ def remove_forbidden_meta_words(text: str, focus_keyphrase: str = "") -> str:
     # 4. Transform 'and' patterns (including '&') into clean lists / active clauses
     and_map = [
         (r",\s*and\b", ","),
-        (r"\band\s+explore\b", "explore"),
-        (r"\band\s+discover\b", "discover"),
-        (r"\band\s+learn\b", "learn"),
         (r"\band\s+reach\b", ", reaching"),
         (r"\band\s+improve\b", ", improving"),
         (r"\band\s+grow\b", ", growing"),
@@ -363,141 +358,348 @@ def remove_forbidden_meta_words(text: str, focus_keyphrase: str = "") -> str:
     return s
 
 
-def optimize_meta_description(current_desc: str, focus_keyphrase: str, article_title: str) -> str:
+META_FILLER_PHRASE_PATTERNS = (
+    r"\beverything\s+you\s+need\s+(?:to\s+)?know(?:\s+(?:about|for|on))?\b",
+    r"\bunlock\s+(?:the\s+)?secrets?(?:\s+(?:of|to|for|behind))?\b",
+    r"\bin\s+this\s+(?:article|blog|post|guide)\b",
+    r"\bdive\s+into\b",
+    r"\blearn\s+more(?:\s+(?:about|here|today))?\b",
+    r"\bdiscover(?:\s+(?:how|why|what|if|whether|when|the\s+best))?\b",
+    r"\bexplore(?:\s+(?:how|why|what|if|whether|when|more|this))?\b",
+)
+
+_META_DANGLING_TAIL = frozenset({
+    "a", "an", "the", "and", "or", "but", "for", "with", "of", "in", "on", "at",
+    "by", "from", "into", "as", "is", "are", "was", "were", "that", "which", "who",
+    "your", "their", "this", "these", "those",
+})
+
+
+def _mask_focus_keyphrase(text: str, focus_keyphrase: str) -> tuple[str, str, str]:
+    """Replace the focus keyphrase with an opaque placeholder for safe rule checks/cleaning."""
+    placeholder = "___FOCUS_KEYPHRASE___"
+    kp = (focus_keyphrase or "").strip()
+    if kp and kp.lower() in text.lower():
+        m = re.search(re.escape(kp), text, re.IGNORECASE)
+        if m:
+            return text[:m.start()] + placeholder + text[m.end():], placeholder, m.group(0)
+    return text, placeholder, ""
+
+
+def has_meta_filler_phrases(text: str, focus_keyphrase: str = "") -> bool:
+    """Return True if meta description contains prohibited marketing filler phrases outside the keyphrase."""
+    if not text or not text.strip():
+        return False
+    masked, _, _ = _mask_focus_keyphrase(text, focus_keyphrase)
+    return any(re.search(pat, masked, re.IGNORECASE) for pat in META_FILLER_PHRASE_PATTERNS)
+
+
+def strip_meta_filler_phrases(text: str, focus_keyphrase: str = "") -> str:
+    """Remove generic marketing filler phrases cleanly outside the protected focus keyphrase."""
+    if not text or not text.strip():
+        return ""
+    masked, placeholder, matched_kp = _mask_focus_keyphrase(text, focus_keyphrase)
+    s = masked
+    for pat in META_FILLER_PHRASE_PATTERNS:
+        s = re.sub(rf"{pat}\s*[,:\-–—]?\s*", "", s, flags=re.IGNORECASE)
+
+    if matched_kp:
+        s = s.replace(placeholder, matched_kp)
+
+    # Clean punctuation & spacing artifacts left by filler stripping
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"^[,;:\-–—\.]+\s*", "", s)
+    s = re.sub(r"\s+([,\.!?;:])", r"\1", s)
+    s = re.sub(r"([\.!\?])\s*([\.!\?])+", r"\1", s)
+    s = re.sub(r",\s*,+", ",", s)
+    s = re.sub(r",\s*([\.!\?])", r"\1", s)
+    s = re.sub(r"\s{2,}", " ", s).strip()
+
+    # Capitalize start of each sentence cleanly
+    parts = re.split(r"([\.!\?]\s+)", s)
+    out_parts = []
+    for i, part in enumerate(parts):
+        if i % 2 == 0 and part:
+            out_parts.append(part[0].upper() + part[1:] if len(part) > 1 else part.upper())
+        else:
+            out_parts.append(part)
+    return "".join(out_parts).strip()
+
+
+def _clean_meta_clause(text: str, focus_keyphrase: str = "") -> str:
+    """Apply both filler-phrase removal and forbidden-word cleanup consistently."""
+    cleaned = strip_meta_filler_phrases(text, focus_keyphrase)
+    cleaned = remove_forbidden_meta_words(cleaned, focus_keyphrase)
+    cleaned = strip_meta_filler_phrases(cleaned, focus_keyphrase)
+    return cleaned
+
+
+def _finalize_meta_length(candidate: str, focus_keyphrase: str) -> Optional[str]:
+    """Return candidate if strictly within 140-155 chars, clean of filler phrases, and containing keyphrase."""
+    if not candidate:
+        return None
+    kp = (focus_keyphrase or "").strip()
+    cand = re.sub(r"\s+", " ", candidate).strip()
+    if not cand.endswith((".", "!", "?")):
+        cand = cand.rstrip(",;:-–— ") + "."
+    if 140 <= len(cand) <= 155:
+        if (not kp or kp.lower() in cand.lower()) and not has_meta_filler_phrases(cand, kp):
+            return cand
+    if len(cand) > 155:
+        sentences = [s.strip() for s in re.split(r"(?<=[\.!\?])\s+", cand) if s.strip()]
+        built = ""
+        for sent in sentences:
+            test = f"{built} {sent}".strip() if built else sent
+            if 140 <= len(test) <= 155 and (not kp or kp.lower() in test.lower()) and not has_meta_filler_phrases(test, kp):
+                return test
+            if len(test) <= 155:
+                built = test
+
+        for cut_idx in range(154, 138, -1):
+            if cut_idx < len(cand) and cand[cut_idx] in (" ", ",", ";", ":"):
+                trimmed = cand[:cut_idx].rstrip(" ,;:-–—")
+                words_t = trimmed.split()
+                while words_t and words_t[-1].lower().rstrip(".,;:") in _META_DANGLING_TAIL:
+                    cand_pop = " ".join(words_t[:-1]).rstrip(" ,;:-–—")
+                    if len(cand_pop) + 1 >= 140 and (not kp or kp.lower() in cand_pop.lower()):
+                        words_t.pop()
+                        trimmed = cand_pop
+                    else:
+                        break
+                trimmed = trimmed.rstrip(" ,;:-–—.") + "."
+                if 140 <= len(trimmed) <= 155 and (not kp or kp.lower() in trimmed.lower()) and not has_meta_filler_phrases(trimmed, kp):
+                    return trimmed
+    return None
+
+
+def _extract_article_meta_clauses(article_text: str, article_title: str, focus_keyphrase: str) -> list[str]:
     """
-    Generate or optimize a meta description:
-    - Must include the exact focus keyphrase, preserving its wording and order naturally.
-    - Do not independently rewrite or shorten the focus keyphrase, SEO title, or meta description.
-    - Strictly enforce 140-155 characters (client confirmed range for HBM and Yoast green).
+    Extract real, non-filler body sentences from article HTML or plain text,
+    ranked by relevance to the focus keyphrase and article title.
+    """
+    if not article_text or not article_text.strip():
+        return []
+
+    raw = article_text
+    raw = re.sub(r"<h[1-6]\b[^>]*>.*?</h[1-6]>", "\n", raw, flags=re.IGNORECASE | re.DOTALL)
+    raw = re.sub(r"</(?:p|li|tr|div|br)\s*/?>", "\n", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"<[^>]+>", " ", raw)
+    raw = html.unescape(raw)
+    raw = re.sub(r"https?://\S+", " ", raw)
+
+    meta_line_pat = re.compile(
+        r"^(?:cat|category|categories|author|written by|title|seo title|focus keyphrase|"
+        r"primary keyword|secondary keywords|meta description|url slug|slug|suggested url|"
+        r"search intent|image|source|notes?)\s*[:\-]",
+        re.IGNORECASE,
+    )
+
+    lines: list[str] = []
+    for ln in raw.splitlines():
+        clean_ln = re.sub(r"\s+", " ", ln).strip()
+        if not clean_ln or meta_line_pat.match(clean_ln) or len(clean_ln) < 25:
+            continue
+        lines.append(clean_ln)
+
+    raw_sentences = re.split(r"(?<=[\.!\?])\s+|\n+", "\n".join(lines))
+    kp_words = {w.lower() for w in re.findall(r"[a-zA-Z0-9]+", focus_keyphrase or "") if len(w) > 2}
+    title_words = {w.lower() for w in re.findall(r"[a-zA-Z0-9]+", article_title or "") if len(w) > 2}
+
+    seen: set[str] = set()
+    scored: list[tuple[float, int, str]] = []
+    for idx, sent in enumerate(raw_sentences):
+        s_clean = re.sub(r"\s+", " ", sent).strip()
+        if len(s_clean) < 28 or s_clean.endswith("?") or meta_line_pat.match(s_clean):
+            continue
+        normalized = _clean_meta_clause(s_clean, focus_keyphrase)
+        if not normalized or len(normalized) < 25 or has_meta_filler_phrases(normalized, focus_keyphrase):
+            continue
+        low = normalized.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+
+        words = set(re.findall(r"[a-zA-Z0-9]+", low))
+        kp_hit = 3.0 if (focus_keyphrase and focus_keyphrase.lower() in low) else 0.0
+        overlap = len(words & kp_words) * 1.5 + len(words & title_words) * 0.8
+        pos_bonus = max(0.0, 2.0 - (idx * 0.15))
+        len_bonus = 1.0 if 45 <= len(normalized) <= 155 else 0.3
+        scored.append((kp_hit + overlap + pos_bonus + len_bonus, idx, normalized))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [item[2] for item in scored]
+
+
+def optimize_meta_description(
+    current_desc: str,
+    focus_keyphrase: str,
+    article_title: str,
+    article_text: str = "",
+) -> str:
+    """
+    Generate or refine a factual, unique Meta Description grounded in actual article content:
+    - Never empty or missing.
+    - Strictly 140-155 characters.
+    - Zero filler phrases ('Discover', 'Explore', 'Learn more', 'In this article',
+      'Dive into', 'Unlock the secrets', 'Everything you need to know').
+    - Includes exact focus keyphrase naturally without keyword stuffing or invented claims.
     """
     desc = (current_desc or "").strip()
     kp = (focus_keyphrase or "").strip()
-    clean_title = re.sub(r"[^\w\s\?-]", "", article_title or "").strip()
-    effective_kp = kp or clean_title[:40].strip() or "business strategy"
+    clean_title = re.sub(r"[^\w\s\?:\-/]", "", article_title or "").strip()
+    effective_kp = kp or clean_title[:45].strip() or "small business operations"
 
-    # If current description already contains the exact keyphrase and is in 140-155 char range, keep it!
-    if desc and effective_kp.lower() in desc.lower() and 140 <= len(desc) <= 155 and desc.endswith(('.', '!', '?')):
-        return desc
+    # 1. Accept current description unchanged only if valid length, contains keyphrase, and has NO filler/forbidden words
+    if (
+        desc
+        and effective_kp.lower() in desc.lower()
+        and 140 <= len(desc) <= 155
+        and desc.endswith((".", "!", "?"))
+        and not has_meta_filler_phrases(desc, effective_kp)
+    ):
+        sanitized_existing = remove_forbidden_meta_words(desc, effective_kp)
+        if (
+            sanitized_existing
+            and 140 <= len(sanitized_existing) <= 155
+            and effective_kp.lower() in sanitized_existing.lower()
+            and not has_meta_filler_phrases(sanitized_existing, effective_kp)
+        ):
+            return sanitized_existing
 
-    # Clean and sanitize forbidden words outside of the protected keyphrase
-    cleaned = remove_forbidden_meta_words(desc, effective_kp) if desc else ""
+    # 2. Clean provided description (strip filler phrases & forbidden words outside keyphrase)
+    cleaned_desc = _clean_meta_clause(desc, effective_kp) if desc else ""
+    if cleaned_desc and not cleaned_desc.endswith((".", "!", "?")):
+        cleaned_desc += "."
 
-    # Ensure focus keyphrase is present
-    if effective_kp and effective_kp.lower() not in cleaned.lower():
-        if cleaned:
-            cleaned = f"Explore {effective_kp}. {cleaned}".strip()
+    direct = _finalize_meta_length(cleaned_desc, effective_kp)
+    if direct:
+        return direct
+
+    # 3. Extract factual sentences grounded in this specific article's body
+    article_clauses = _extract_article_meta_clauses(article_text, clean_title, effective_kp)
+
+    def _join_clauses(base_text: str, extra_clauses: list[str]) -> list[str]:
+        results: list[str] = []
+        base = base_text.strip()
+        if base and not base.endswith((".", "!", "?")):
+            base += "."
+
+        curr = base
+        for cl in extra_clauses:
+            cl_norm = cl.strip()
+            if not cl_norm:
+                continue
+            if not cl_norm.endswith((".", "!", "?")):
+                cl_norm += "."
+            if curr and cl_norm.lower().rstrip(".") in curr.lower():
+                continue
+            combined = f"{curr} {cl_norm}".strip() if curr else cl_norm
+            kp_occ = len(re.findall(re.escape(effective_kp), combined, re.IGNORECASE)) if effective_kp else 0
+            if kp_occ > 2 and curr:
+                continue
+            results.append(combined)
+            if len(combined) >= 156:
+                break
+            curr = combined
+        return results
+
+    candidate_pools: list[str] = []
+    if cleaned_desc:
+        if effective_kp.lower() in cleaned_desc.lower():
+            candidate_pools.extend(_join_clauses(cleaned_desc, article_clauses))
         else:
-            cleaned = f"Master {effective_kp} through this comprehensive guide."
-        cleaned = remove_forbidden_meta_words(cleaned, effective_kp)
+            kp_hit_clause = next((c for c in article_clauses if effective_kp.lower() in c.lower()), None)
+            if kp_hit_clause:
+                candidate_pools.append(kp_hit_clause)
+                candidate_pools.extend(_join_clauses(kp_hit_clause, article_clauses))
+                candidate_pools.extend(_join_clauses(kp_hit_clause, [cleaned_desc] + article_clauses))
+            lead = f"{effective_kp}: {cleaned_desc}" if not cleaned_desc.lower().startswith(effective_kp.lower()) else cleaned_desc
+            candidate_pools.append(lead)
+            candidate_pools.extend(_join_clauses(lead, article_clauses))
 
-    if not cleaned.endswith(('.', '!', '?')):
-        cleaned += "."
+    if article_clauses:
+        kp_first = [c for c in article_clauses if effective_kp.lower() in c.lower()]
+        non_kp = [c for c in article_clauses if effective_kp.lower() not in c.lower()]
+        for start_clause in kp_first[:3]:
+            candidate_pools.append(start_clause)
+            candidate_pools.extend(_join_clauses(start_clause, non_kp))
+        if clean_title and effective_kp.lower() in clean_title.lower():
+            title_lead = _clean_meta_clause(clean_title, effective_kp)
+        else:
+            title_lead = f"{effective_kp}: {clean_title}" if clean_title else effective_kp
+        candidate_pools.extend(_join_clauses(title_lead, article_clauses))
+        for start_clause in non_kp[:2]:
+            prefixed = f"{effective_kp} matters. {start_clause}"
+            candidate_pools.extend(_join_clauses(prefixed, [c for c in non_kp if c != start_clause]))
 
-    # Check if cleaned is already in 140-155 char range
-    if 140 <= len(cleaned) <= 155 and (effective_kp.lower() in cleaned.lower()):
-        return cleaned
+    for cand in candidate_pools:
+        cand_clean = _clean_meta_clause(cand, effective_kp)
+        final = _finalize_meta_length(cand_clean, effective_kp)
+        if final:
+            return final
 
-    # Rich list of extensions specifically calibrated for 140-155 character compliance
-    extensions = [
-        "Discover actionable frameworks, proven tactics, and scalable strategies to empower your modern business for sustainable long-term success.",
-        "Learn actionable business strategies, proven methods, and scalable leadership advice to drive long-term organizational success.",
-        "Discover actionable frameworks, proven tactics, and scalable strategies for sustainable business growth and long-term success.",
-        "Discover practical methods to empower teams, boost daily output, and drive scalable organizational success in modern markets.",
-        "Discover proven strategies to empower teams, streamline complex workflows, and drive measurable organizational growth.",
-        "Learn actionable strategies to streamline daily operations, empower teams, and drive sustainable business growth.",
-        "Discover practical strategies to streamline operations, enhance productivity, and drive sustainable business growth.",
-        "Discover practical methods for sustained business growth, scalable success, and improved organizational clarity.",
-        "Discover proven techniques for sustained business growth, scalable success, and improved workplace productivity.",
-        "Discover actionable methods for sustained business growth, scalable success, and high-impact team leadership.",
-        "Discover practical frameworks to empower teams and scale business operations for long-term commercial success.",
-        "Discover actionable strategies for sustained business growth, enhanced productivity, and team success.",
-        "Discover practical methods to empower teams, boost output, and drive success across your entire business.",
-        "Discover proven methods for sustained business growth, improved performance, and scalable success.",
-        "Discover practical methods for sustained business growth and scalable success across all operations.",
-        "Discover actionable methods for scalable business growth, operational efficiency, and leadership.",
-        "Discover proven techniques for sustained business growth and measurable operational efficiency.",
-        "Discover practical methods for sustained business growth, higher efficiency, and team output.",
-        "Discover actionable methods for scalable success, higher efficiency, and team productivity.",
-        "Discover proven techniques for scalable success, operational excellence, and team growth.",
-        "Discover practical methods for scalable success, continuous growth, and team efficiency.",
-        "Discover actionable strategies for success, improved workflows, and sustainable growth.",
-        "Discover proven methods for scalable growth, improved workflows, and workplace clarity.",
-        "Discover practical methods for sustained growth, team alignment, and business success.",
-        "Discover actionable methods for success, team efficiency, and sustainable expansion.",
-        "Discover practical methods for success, team alignment, and operational clarity.",
-        "Discover proven methods for success, team collaboration, and ongoing growth.",
-        "Discover actionable methods for growth, team clarity, and lasting business success.",
-        "Discover practical methods for growth, operational alignment, and team success.",
-        "Discover proven methods for growth, team productivity, and sustainable results.",
-        "Discover practical strategies for success, team alignment, and business growth.",
-        "Discover proven strategies for growth, team collaboration, and daily success.",
-        "Learn actionable methods for success, team alignment, and workplace clarity.",
-        "Learn practical methods for success, team alignment, and daily productivity.",
-        "Learn proven methods for growth, operational clarity, and lasting success.",
-        "Discover actionable insights for success and long-term business growth.",
-        "Discover practical methods for success and long-term business growth.",
-        "Discover proven methods for growth and long-term business success.",
-        "Discover practical tips for success and long-term business growth.",
-        "Learn proven tips for growth and long-term business success.",
-        "Discover actionable insights for lasting success.",
-        "Discover practical methods for ongoing success.",
-        "Discover proven methods for lasting growth.",
-        "Discover practical tips for team success.",
-        "Learn proven tips for team success.",
+    # 4. Grounded structural fallback ONLY if article_text was absent or too short for 140 chars
+    title_subject = _clean_meta_clause(clean_title, effective_kp) if clean_title else effective_kp
+    if effective_kp.lower() not in title_subject.lower():
+        title_subject = f"{effective_kp}: {title_subject}".strip(": ")
+
+    neutral_clauses = [
+        cl for cl in [
+            cleaned_desc if cleaned_desc and len(cleaned_desc) > 20 else "",
+            *article_clauses[:4],
+        ] if cl
+    ]
+    neutral_tails = [
+        "Key criteria, practical trade-offs, operational factors help owners evaluate real options carefully before committing.",
+        "Practical criteria, operational trade-offs, key requirements help decision-makers compare options with clarity.",
+        "Essential requirements, cost considerations, workflow impacts help small businesses evaluate options clearly.",
+        "Clear evaluation criteria, practical workflows, cost considerations support informed business decisions.",
+        "Important requirements, key features, practical trade-offs help teams assess suitability before implementation.",
+        "Key requirements, implementation steps, practical comparisons support informed business choices.",
+        "Practical steps, core criteria, realistic trade-offs help owners compare suitable solutions clearly.",
+        "Core evaluation factors, realistic trade-offs, practical requirements support confident decisions.",
+        "Key trade-offs, workflow requirements, cost factors support clearer business decisions.",
+        "Practical criteria, real-world constraints, implementation details guide daily operations.",
+        "Key features, cost factors, workflow considerations guide practical evaluation.",
+        "Clear evaluation factors help teams compare options accurately before deciding.",
+        "Practical criteria, workflow details help owners evaluate options carefully.",
+        "Key considerations help businesses compare options with confidence.",
+        "Clear operational criteria guide practical evaluation.",
     ]
 
-    # If longer than 155, try trimming cleanly
-    if len(cleaned) > 155 and effective_kp.lower() in cleaned.lower():
-        # Sentence splitting
-        sentences = re.split(r"(?<=[\.!\?])\s+", cleaned)
-        cand = ""
-        for s in sentences:
-            test = (cand + " " + s).strip() if cand else s
-            if 140 <= len(test) <= 155 and effective_kp.lower() in test.lower():
-                return test
-            if len(test) < 140:
-                cand = test
+    bases = []
+    if cleaned_desc and effective_kp.lower() in cleaned_desc.lower():
+        bases.append(cleaned_desc.rstrip(".!? "))
+    if title_subject:
+        bases.append(title_subject.rstrip(".!? "))
+    if neutral_clauses:
+        bases.append(f"{effective_kp}: {neutral_clauses[0]}".rstrip(".!? "))
 
-        # Word boundary cut
-        for cut_idx in range(154, 138, -1):
-            if cut_idx < len(cleaned) and cleaned[cut_idx] in (' ', '.', ',', ';', ':'):
-                candidate = cleaned[:cut_idx].rstrip(' ,;:-') + '.'
-                if 140 <= len(candidate) <= 155 and effective_kp.lower() in candidate.lower():
-                    return candidate
+    for base in bases:
+        for tail in neutral_tails:
+            combined = _clean_meta_clause(f"{base}. {tail}", effective_kp)
+            final = _finalize_meta_length(combined, effective_kp)
+            if final:
+                return final
 
-    # If shorter than 140, try extensions on cleaned base
-    s_base = cleaned.rstrip(".!? ")
-    for ext in extensions:
-        cand = remove_forbidden_meta_words(f"{s_base}. {ext}", effective_kp)
-        if 140 <= len(cand) <= 155 and effective_kp.lower() in cand.lower():
-            return cand
+    base_safe = _clean_meta_clause(
+        f"{effective_kp}: {title_subject if title_subject != effective_kp else 'practical evaluation'}."
+        " Key criteria, operational trade-offs, cost considerations, workflow requirements help teams compare suitable options carefully.",
+        effective_kp,
+    )
+    final_safe = _finalize_meta_length(base_safe, effective_kp)
+    if final_safe:
+        return final_safe
 
-    # Candidate bases paired with extensions
-    candidate_bases = [
-        f"Master {effective_kp} through this comprehensive guide",
-        f"Explore {effective_kp} through this comprehensive guide",
-        f"Learn how {effective_kp} empowers modern organizations",
-        f"Discover essential insights regarding {effective_kp}",
-        f"Gain practical clarity and strategy on {effective_kp}",
-        f"Unlock actionable methods for {effective_kp}",
-    ]
-
-    for base_text in candidate_bases:
-        base_clean = remove_forbidden_meta_words(base_text, effective_kp).rstrip(".!? ")
-        for ext in extensions:
-            cand = remove_forbidden_meta_words(f"{base_clean}. {ext}", effective_kp)
-            if 140 <= len(cand) <= 155 and effective_kp.lower() in cand.lower():
-                return cand
-
-    # Calibrated fallback to guarantee 140-155 characters
-    base_prefix = f"Explore {effective_kp}. "
-    long_tail = "Discover actionable business strategies, proven methods, and scalable leadership advice to drive long-term organizational success and steady team growth."
-    combined = base_prefix + long_tail
-    for end_idx in range(154, 139, -1):
-        if end_idx < len(combined) and combined[end_idx] == ' ':
-            return combined[:end_idx].rstrip(' ,;:-') + '.'
-
-    return combined[:150].rstrip(' ,;:-') + '.'
+    padded = base_safe.rstrip(".")
+    while len(padded) < 140:
+        padded += " Clear comparisons support business decisions."
+    for cut in range(154, 139, -1):
+        if cut < len(padded) and padded[cut] == " ":
+            res = padded[:cut].rstrip(" ,;:-.") + "."
+            if 140 <= len(res) <= 155 and effective_kp.lower() in res.lower():
+                return res
+    return (padded[:154].rstrip(" ,;:-.") + ".")[:155]
 
 
 MINOR_HEADING_WORDS = {
@@ -509,19 +711,17 @@ MINOR_HEADING_WORDS = {
 KNOWN_HEADING_ACRONYMS = {
     'smb': 'SMB', 'smbs': 'SMBs', 'b2b': 'B2B', 'b2c': 'B2C',
     'hr': 'HR', 'ai': 'AI', 'seo': 'SEO', 'crm': 'CRM',
-    'roi': 'ROI', 'ap': 'AP', 'it': 'IT', 'usa': 'USA', 'uk': 'UK'
+    'roi': 'ROI', 'ap': 'AP', 'usa': 'USA', 'uk': 'UK'
 }
 
 
-def to_title_case(text: str) -> str:
+def to_title_case(text: str, capitalize_minor: bool = False) -> str:
     """
-    Format heading text in proper Title Case according to editorial guidelines:
-    - Capitalizes the first and last word.
-    - Capitalizes the first word after punctuation breaks (colon, question mark, em-dash).
+    Format heading text in Title Case:
+    - Capitalizes the first and last word, major words, and words after punctuation breaks.
+    - When capitalize_minor=True, capitalizes the first letter of EVERY word (e.g. 'At', 'For', 'The', 'And').
     - Preserves list numbering / prefixes ('1.', '1)', 'Step 1:').
-    - Capitalizes all major words.
-    - Keeps short minor words lowercase unless at start, end, or after colon/break.
-    - Capitalizes both parts of hyphenated major words ('Cost-Effective', 'Step-by-Step').
+    - Capitalizes hyphenated sub-words and slash-separated word compounds (while keeping '24/7' intact).
     - Canonicalizes standard business acronyms ('SMB', 'SMBs', 'HR', 'B2B', 'ROI', 'AP', 'AI').
     """
     if not text or not text.strip():
@@ -564,11 +764,14 @@ def to_title_case(text: str) -> str:
                 clean_sp = re.sub(r'^[^\w]+|[^\w]+$', '', sp).lower()
                 sp_is_first = is_first and j == 0
                 sp_is_last = is_last and j == len(subparts) - 1
-                if sp_is_first or sp_is_last or (clean_sp not in MINOR_HEADING_WORDS and len(clean_sp) > 0):
+                if capitalize_minor or sp_is_first or sp_is_last or (clean_sp not in MINOR_HEADING_WORDS and len(clean_sp) > 0):
                     titled_subparts.append(_capitalize_part(sp))
                 else:
                     titled_subparts.append(sp.lower())
             return '-'.join(titled_subparts)
+
+        if '/' in w and re.search(r'[A-Za-z].*/.*[A-Za-z]', w):
+            return '/'.join(_capitalize_part(sp) for sp in w.split('/'))
 
         clean = re.sub(r'^[^\w]+|[^\w]+$', '', w).lower()
         if not clean:
@@ -577,7 +780,7 @@ def to_title_case(text: str) -> str:
         if clean in KNOWN_HEADING_ACRONYMS:
             return _capitalize_part(w)
 
-        if is_first or is_last or after_break or clean not in MINOR_HEADING_WORDS:
+        if capitalize_minor or is_first or is_last or after_break or clean not in MINOR_HEADING_WORDS:
             return _capitalize_part(w)
         else:
             return re.sub(r'([A-Za-z]+)', lambda m: m.group(1).lower() if not re.match(r'^[A-Z]{2,}[s]?$', m.group(1)) else m.group(1), w)
@@ -597,49 +800,117 @@ def to_title_case(text: str) -> str:
     return ' '.join(result_words)
 
 
-def format_headings_title_case(content: str) -> tuple[str, list[dict]]:
+def _format_heading_text_segment(segment: str, capitalize_minor: bool = False) -> str:
+    """Format a text segment inside an HTML heading while keeping HTML entities valid."""
+    if not segment or not segment.strip():
+        return segment
+    leading_ws = re.match(r'^\s*', segment).group(0)
+    trailing_ws = re.search(r'\s*$', segment).group(0)
+    core = segment.strip()
+    decoded = html.unescape(core)
+    formatted = to_title_case(decoded, capitalize_minor=capitalize_minor)
+    escaped = formatted.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return f"{leading_ws}{escaped}{trailing_ws}"
+
+
+def format_headings_title_case(
+    content: str,
+    bold: bool = False,
+    include_h1: bool = False,
+    capitalize_minor: bool = False,
+) -> tuple[str, list[dict]]:
     """
-    Apply Title Case to all <h2>, <h3>, <h4> subheadings in article HTML.
-    Preserves inner tags and formatting, and corrects mismatched closing tags or unclosed inline tags.
+    Apply Title Case to subheadings (<h2>-<h4>, or <h1>-<h4> when include_h1=True) in article HTML.
+    Preserves inner links/formatting and heading hierarchy, repairs mismatched closing tags
+    and unclosed inline tags, and optionally ensures H1-H3 headings are wrapped in <strong>.
+    Never modifies normal paragraph text.
     """
+    if not content:
+        return content, []
+
     changes = []
+    heading_range = "h[1-4]" if include_h1 else "h[2-4]"
 
     def replace_heading(m: re.Match) -> str:
         tag = m.group(1).lower()
         attrs = m.group(2)
         inner = m.group(3)
 
-        if "<" not in inner:
-            new_inner = to_title_case(inner)
+        clean_attrs = attrs
+        if bold and tag in ("h1", "h2", "h3"):
+            clean_attrs = re.sub(
+                r'\s*font-weight\s*:\s*(?:normal|400|lighter)\s*;?',
+                '',
+                clean_attrs,
+                flags=re.IGNORECASE,
+            )
+            clean_attrs = re.sub(r'\s+style=(["\'])\s*\1', '', clean_attrs, flags=re.IGNORECASE)
+
+        working_inner = inner
+        if bold and tag in ("h1", "h2", "h3"):
+            working_inner = re.sub(r'</?(?:strong|b)\b[^>]*>', '', working_inner, flags=re.IGNORECASE)
+            working_inner = re.sub(
+                r'\s*font-weight\s*:\s*(?:normal|400|lighter)\s*;?',
+                '',
+                working_inner,
+                flags=re.IGNORECASE,
+            )
+
+        if "<" not in working_inner:
+            new_inner = _format_heading_text_segment(working_inner, capitalize_minor=capitalize_minor)
         else:
-            parts = re.split(r'(<[^>]+>)', inner)
+            parts = re.split(r'(<[^>]+>)', working_inner)
             new_parts = []
             for p in parts:
                 if p.startswith("<"):
                     new_parts.append(p)
                 else:
-                    new_parts.append(to_title_case(p) if p.strip() else p)
+                    new_parts.append(
+                        _format_heading_text_segment(p, capitalize_minor=capitalize_minor)
+                        if p.strip()
+                        else p
+                    )
             new_inner = "".join(new_parts)
 
-        # Close any unclosed inline tags inside heading (e.g. <a>, <strong>, <em>, <span>)
+        # Close any unclosed inline tags inside heading (e.g. <a>, <em>, <span>)
         for inline_tag in ("a", "strong", "em", "b", "i", "span"):
             open_count = len(re.findall(rf'<{inline_tag}\b[^>]*>', new_inner, re.IGNORECASE))
             close_count = len(re.findall(rf'</{inline_tag}>', new_inner, re.IGNORECASE))
             if open_count > close_count:
                 new_inner += f"</{inline_tag}>" * (open_count - close_count)
 
-        if new_inner != inner:
-            changes.append({"old": inner, "new": new_inner})
-        return f"<{tag}{attrs}>{new_inner}</{tag}>"
+        if bold and tag in ("h1", "h2", "h3") and new_inner.strip():
+            new_inner = f"<strong>{new_inner.strip()}</strong>"
 
-    pattern = re.compile(r'<(h[2-4])(\b[^>]*)>(.*?)</(h[2-4])>', re.IGNORECASE | re.DOTALL)
+        replacement = f"<{tag}{clean_attrs}>{new_inner}</{tag}>"
+        if replacement != m.group(0):
+            changes.append({"old": inner, "new": new_inner})
+        return replacement
+
+    pattern = re.compile(rf'<({heading_range})(\b[^>]*)>(.*?)</({heading_range})>', re.IGNORECASE | re.DOTALL)
     formatted_content = pattern.sub(replace_heading, content)
     return formatted_content, changes
+
+
+def format_blog_headings(content: str) -> tuple[str, list[dict]]:
+    """
+    Format all H1, H2, and H3 headings in blog HTML:
+    - Bold every H1, H2, and H3 heading cleanly with <strong>...</strong>
+    - Apply Title Case capitalizing the first letter of every word
+    - Preserve exact heading hierarchy and never modify normal paragraph text
+    """
+    return format_headings_title_case(
+        content,
+        bold=True,
+        include_h1=True,
+        capitalize_minor=True,
+    )
 
 
 def is_title_case_heading(heading_text: str) -> tuple[bool, str]:
     """
     Check if a single heading text conforms to Title Case guidelines.
+    Accepts both all-word-capitalized Title Case and editorial Title Case.
     Returns: (is_conforming: bool, expected_title_case: str)
     """
     clean = re.sub(r'<[^>]+>', ' ', heading_text)
@@ -648,23 +919,25 @@ def is_title_case_heading(heading_text: str) -> tuple[bool, str]:
     if not clean:
         return True, ""
 
-    expected = to_title_case(clean)
+    expected_all = to_title_case(clean, capitalize_minor=True)
+    expected_editorial = to_title_case(clean, capitalize_minor=False)
 
-    # Compare tokens ignoring insignificant punctuation differences
-    words_actual = clean.split()
-    words_exp = expected.split()
-    if len(words_actual) != len(words_exp):
-        return False, expected
+    def _matches_expected(actual: str, expected: str) -> bool:
+        words_actual = actual.split()
+        words_exp = expected.split()
+        if len(words_actual) != len(words_exp):
+            return False
+        for wa, we in zip(words_actual, words_exp):
+            clean_wa = re.sub(r'^[^\w]+|[^\w]+$', '', wa)
+            clean_we = re.sub(r'^[^\w]+|[^\w]+$', '', we)
+            if clean_wa != clean_we:
+                return False
+        return True
 
-    for wa, we in zip(words_actual, words_exp):
-        clean_wa = re.sub(r'^[^\w]+|[^\w]+$', '', wa)
-        clean_we = re.sub(r'^[^\w]+|[^\w]+$', '', we)
-        if clean_wa.lower() != clean_we.lower():
-            return False, expected
-        if clean_wa != clean_we:
-            return False, expected
+    if _matches_expected(clean, expected_all) or _matches_expected(clean, expected_editorial):
+        return True, expected_all
 
-    return True, expected
+    return False, expected_all
 
 
 def parse_and_validate_headings(content: str) -> dict:
@@ -1170,7 +1443,7 @@ def inject_internal_links(content: str, focus_keyphrase: str, site_url: str = ""
                 added_links.append({
                     "name": name,
                     "url": url,
-                    "anchor": matched_word if 'matched_word' in locals() else matched_text,
+                    "anchor": matched_text,
                 })
                 break
 
@@ -1327,11 +1600,12 @@ async def optimize_article_seo(
     # 1. Format headings to Title Case
     opt_content, heading_title_case = format_headings_title_case(content)
 
-    # 2. Optimize Meta Description
+    # 2. Optimize Meta Description (grounded in actual article text, zero filler)
     opt_meta_desc = optimize_meta_description(
         seo_fields.get("meta_description", ""),
         focus_kw,
         title,
+        article_text=content,
     )
     seo_fields["meta_description"] = opt_meta_desc
     seo_fields["excerpt"] = opt_meta_desc
@@ -1351,12 +1625,15 @@ async def optimize_article_seo(
     # 6. Inject External Authority Links (1 Forbes or Entrepreneur link)
     opt_content, external_links = inject_external_authority_links(opt_content, focus_kw)
 
+    # 6.5. Ensure all H1/H2/H3 headings are bolded and formatted in Title Case (first letter of every word capitalized)
+    opt_content, bold_heading_changes = format_blog_headings(opt_content)
+
     # 7. Run Real Yoast Analysis on homebusinessmag.com publication domain
     clean_slug = slug.strip("/") if slug else "article"
     permalink = f"https://homebusinessmag.com/{clean_slug}/"
     generated_seo = {
         **seo_fields,
-        "title": title,
+        "title": to_title_case(title, capitalize_minor=True) if title else title,
         "permalink": permalink,
         "site_url": "https://homebusinessmag.com",
     }
@@ -1383,10 +1660,173 @@ async def optimize_article_seo(
     return {
         "content": opt_content,
         "seo_fields": seo_fields,
-        "heading_changes": heading_changes + heading_title_case,
+        "heading_changes": heading_changes + heading_title_case + bold_heading_changes,
         "keyphrase_count": kp_count,
         "internal_links_added": internal_links,
         "external_links_added": external_links,
         "yoast_analysis": yoast_res,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Validation, Conflict Checking & Sidecar Summary Helpers
+# ---------------------------------------------------------------------------
+
+_GENERIC_ANCHORS = {
+    "click here",
+    "read more",
+    "learn more",
+    "here",
+    "this link",
+    "more info",
+    "visit here",
+    "website",
+    "link",
+}
+
+_STOP_WORDS = {
+    "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at",
+    "for", "with", "by", "from", "as", "is", "are", "was", "were", "be",
+}
+
+
+def validate_anchor_text(anchor: str) -> tuple[bool, str]:
+    """
+    Validate hyperlink anchor text quality:
+    - Must contain at least 2 consecutive meaningful words.
+    - Must not be generic text such as 'click here' or 'read more'.
+    """
+    clean = re.sub(r"<[^>]+>", " ", anchor or "").strip()
+    clean = re.sub(r"\s+", " ", clean)
+    low = clean.lower().strip(" .,!?;:")
+    if not low:
+        return False, "Anchor text is empty."
+    if low in _GENERIC_ANCHORS:
+        return False, f"Generic anchor text is not allowed: {clean!r}."
+    words = [w for w in re.findall(r"[a-zA-Z0-9'-]+", low) if w not in _STOP_WORDS]
+    if len(words) < 2:
+        return False, f"Anchor text must contain at least 2 meaningful words (got {clean!r})."
+    return True, "ok"
+
+
+def measure_yoast_title_width(title: str) -> int:
+    """Character-weighted pixel width estimate matching Yoast's ~600px Arial 20px title bar."""
+    width = 0.0
+    for ch in str(title or ""):
+        if ch in "ilIjrt.,:;!'| ":
+            width += 4.5
+        elif ch in "mwMW":
+            width += 13.5
+        elif "A" <= ch <= "Z":
+            width += 10.5
+        else:
+            width += 8.2
+    return round(width)
+
+
+def check_keyphrase_and_slug_conflicts(
+    focus_keyphrase: str,
+    slug: str,
+    existing_keyphrases: Optional[list[str]] = None,
+    existing_slugs: Optional[list[str]] = None,
+    wp_preflight_verified: bool = False,
+) -> dict:
+    """
+    Check for focus keyphrase and slug conflicts against known local records
+    and optional WordPress preflight results. Never claims global uniqueness
+    if WordPress REST meta is unavailable.
+    """
+    kp_norm = re.sub(r"\s+", " ", (focus_keyphrase or "").strip().lower())
+    slug_norm = (slug or "").strip("/").lower()
+
+    kp_conflicts = sorted({
+        k.strip() for k in (existing_keyphrases or [])
+        if k and re.sub(r"\s+", " ", k.strip().lower()) == kp_norm and kp_norm
+    })
+    slug_conflicts = sorted({
+        s.strip("/").lower() for s in (existing_slugs or [])
+        if s and s.strip("/").lower() == slug_norm and slug_norm
+    })
+
+    limitations: list[str] = []
+    if not wp_preflight_verified:
+        limitations.append(
+            "WordPress Yoast focus-keyphrase metadata was not verified via live WP preflight; "
+            "only local history was checked."
+        )
+
+    if kp_conflicts or slug_conflicts:
+        status = "warning"
+    elif wp_preflight_verified:
+        status = "passed"
+    else:
+        status = "not_verifiable"
+
+    return {
+        "status": status,
+        "keyphrase_conflict": bool(kp_conflicts),
+        "slug_conflict": bool(slug_conflicts),
+        "matching_keyphrases": kp_conflicts,
+        "matching_slugs": slug_conflicts,
+        "wp_preflight_verified": wp_preflight_verified,
+        "limitations": limitations,
+    }
+
+
+def evaluate_yoast_sidecar_summary(yoast_res: Optional[dict]) -> dict:
+    """
+    Produce a structured summary strictly from the Yoast Node.js sidecar,
+    explicitly separated from live WordPress Yoast Premium editor verification.
+    Never claims a green Yoast Premium editor score.
+    """
+    if not yoast_res or yoast_res.get("status") != "PASSED":
+        return {
+            "status": "not_verifiable",
+            "engine": "yoastseo_sidecar",
+            "premium_editor_verified": False,
+            "seo_score": None,
+            "seo_rating": None,
+            "seo_counts": None,
+            "readability_score": None,
+            "readability_rating": None,
+            "readability_counts": None,
+            "note": "Yoast sidecar analysis unavailable; check inside WordPress Yoast editor.",
+        }
+
+    data = yoast_res.get("data") or {}
+    seo_block = data.get("seo") or {}
+    read_block = data.get("readability") or {}
+
+    def _counts(block: dict) -> dict:
+        if isinstance(block.get("counts"), dict):
+            return block["counts"]
+        results = block.get("results") or []
+        g = sum(1 for r in results if r.get("score", 0) >= 7)
+        o = sum(1 for r in results if 4 <= r.get("score", 0) < 7)
+        rd = sum(1 for r in results if r.get("score", 0) < 4)
+        return {"green": g, "orange": o, "red": rd, "total": g + o + rd}
+
+    seo_rating = seo_block.get("rating")
+    read_rating = read_block.get("rating")
+    if seo_rating == "good" and read_rating == "good":
+        overall = "passed"
+    elif seo_rating == "bad" or read_rating == "bad":
+        overall = "failed"
+    else:
+        overall = "warning"
+
+    return {
+        "status": overall,
+        "engine": "yoastseo_sidecar",
+        "premium_editor_verified": False,
+        "seo_score": seo_block.get("score"),
+        "seo_rating": seo_rating,
+        "seo_counts": _counts(seo_block),
+        "readability_score": read_block.get("score"),
+        "readability_rating": read_rating,
+        "readability_counts": _counts(read_block),
+        "title_width_px": data.get("title_width_px"),
+        "note": "Computed by yoastseo sidecar only. Open draft in WP Admin to verify live Yoast Premium editor indicators.",
+    }
+
 

@@ -247,6 +247,38 @@ async def _wp_search_posts(
         ) from exc
 
 
+class WordPressAuthError(RuntimeError):
+    """Raised when WordPress REST API rejects server-side authentication or draft permissions."""
+
+
+def _extract_wp_error_details(resp: httpx.Response) -> tuple[str, str, Optional[int]]:
+    """Safely extract (code, message, inner_status) from a WordPress REST error payload without exposing secrets."""
+    code = ""
+    message = ""
+    inner_status: Optional[int] = None
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            code = str(payload.get("code") or "")
+            message = str(payload.get("message") or "")
+            data = payload.get("data") or {}
+            if isinstance(data, dict):
+                details = data.get("details") or {}
+                if isinstance(details, dict):
+                    st_detail = details.get("status")
+                    if isinstance(st_detail, dict):
+                        if st_detail.get("code"):
+                            code = f"{code}:{st_detail.get('code')}" if code else str(st_detail.get("code"))
+                        if st_detail.get("message"):
+                            message = f"{message} ({st_detail.get('message')})" if message else str(st_detail.get("message"))
+                        st_data = st_detail.get("data") or {}
+                        if isinstance(st_data, dict) and isinstance(st_data.get("status"), int):
+                            inner_status = st_data.get("status")
+    except Exception:
+        pass
+    return code, message, inner_status
+
+
 async def list_drafts(
     site_url: Optional[str] = None,
     username: Optional[str] = None,
@@ -286,8 +318,20 @@ async def list_drafts(
             })
         return drafts
     except httpx.HTTPStatusError as exc:
-        log.error("Failed to list drafts: HTTP %s", exc.response.status_code)
-        raise RuntimeError(f"WordPress returned HTTP {exc.response.status_code}.") from exc
+        wp_code, wp_msg, inner_status = _extract_wp_error_details(exc.response)
+        log.error("Failed to list drafts: HTTP %s (code=%s)", exc.response.status_code, wp_code or "unknown")
+        is_auth_block = (
+            exc.response.status_code in (401, 403)
+            or inner_status in (401, 403)
+            or any(tag in wp_code for tag in ("rest_forbidden_status", "rest_not_logged_in", "rest_forbidden_context"))
+        )
+        if is_auth_block:
+            raise WordPressAuthError(
+                f"WordPress rejected server-side REST authentication for draft listing "
+                f"(HTTP {exc.response.status_code}, {wp_code or 'rest_forbidden_status'})."
+            ) from exc
+        detail_suffix = f" ({wp_code}: {wp_msg})" if (wp_code or wp_msg) else ""
+        raise RuntimeError(f"WordPress returned HTTP {exc.response.status_code}{detail_suffix}.") from exc
     except httpx.RequestError as exc:
         log.error("Network error while listing drafts: %s", exc)
         raise RuntimeError("Could not reach WordPress to list drafts.") from exc
@@ -304,7 +348,16 @@ async def get_post(
     params = {"context": "edit"}
     auth = _get_auth(username, app_password)
     resp = await _wp_request("GET", url, params=params, auth=auth)
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        wp_code, _, inner_status = _extract_wp_error_details(exc.response)
+        if exc.response.status_code in (401, 403) or inner_status in (401, 403):
+            raise WordPressAuthError(
+                f"WordPress rejected server-side REST authentication for Post #{post_id} "
+                f"(HTTP {exc.response.status_code}, {wp_code or 'rest_forbidden_context'})."
+            ) from exc
+        raise
     return resp.json()
 
 

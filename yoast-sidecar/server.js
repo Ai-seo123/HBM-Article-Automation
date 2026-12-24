@@ -44,57 +44,76 @@ app.use((req, res, next) => {
   next();
 });
 
-app.post("/analyze", (req, res) => {
+function analyzePaper(input) {
   const {
     content = "",
     keyphrase = "",
+    synonyms = "",
     title = "",
     description = "",
     slug = "",
     permalink = "",
     locale = "en_US",
     date = "",
-  } = req.body || {};
+  } = input || {};
+
+  const paperOptions = {
+    keyword: keyphrase,
+    title: title,
+    titleWidth: measureTitleWidth(title),
+    description: description,
+    slug: slug,
+    permalink: permalink,
+    locale: locale,
+    date: date,
+  };
+  if (synonyms) {
+    paperOptions.synonyms = String(synonyms);
+  }
+
+  const paper = new Paper(content, paperOptions);
+  const researcher = new EnglishResearcher(paper);
+
+  const seoAssessor = new SeoAssessor(researcher, { locale });
+  seoAssessor.assess(paper);
+
+  const contentAssessor = new ContentAssessor(researcher, { locale });
+  contentAssessor.assess(paper);
+
+  const seoScore = seoAssessor.calculateOverallScore();
+  const readScore = contentAssessor.calculateOverallScore();
+  const seoResults = collect(seoAssessor);
+  const readResults = collect(contentAssessor);
+
+  return {
+    engine: "yoastseo_sidecar",
+    premium_editor_verified: false,
+    premium_features_supported: false,
+    title_width_px: paperOptions.titleWidth,
+    seo: {
+      score: seoScore,
+      rating: rate(seoScore),
+      counts: summarizeRatings(seoResults),
+      results: seoResults,
+    },
+    readability: {
+      score: readScore,
+      rating: rate(readScore),
+      counts: summarizeRatings(readResults),
+      results: readResults,
+    },
+  };
+}
+
+app.post("/analyze", (req, res) => {
+  const { content = "", keyphrase = "" } = req.body || {};
 
   if (!content || !keyphrase) {
     return res.status(400).json({ error: "content and keyphrase are required" });
   }
 
   try {
-    const paper = new Paper(content, {
-      keyword: keyphrase,
-      title: title,
-      titleWidth: measureTitleWidth(title),
-      description: description,
-      slug: slug,
-      permalink: permalink,
-      locale: locale,
-      date: date,
-    });
-
-    const researcher = new EnglishResearcher(paper);
-
-    const seoAssessor = new SeoAssessor(researcher, { locale });
-    seoAssessor.assess(paper);
-
-    const contentAssessor = new ContentAssessor(researcher, { locale });
-    contentAssessor.assess(paper);
-
-    const seoScore = seoAssessor.calculateOverallScore();
-    const readScore = contentAssessor.calculateOverallScore();
-
-    res.json({
-      seo: {
-        score: seoScore,
-        rating: rate(seoScore),
-        results: collect(seoAssessor),
-      },
-      readability: {
-        score: readScore,
-        rating: rate(readScore),
-        results: collect(contentAssessor),
-      },
-    });
+    res.json(analyzePaper(req.body));
   } catch (err) {
     console.error("analysis failed", err);
     res.status(500).json({ error: String(err && err.message ? err.message : err) });
@@ -133,14 +152,37 @@ function stripTags(html) {
     .trim();
 }
 
-/**
- * Yoast measures title width in pixels, not characters. This is a rough
- * approximation that is close enough for the title-width assessment.
- */
-function measureTitleWidth(title) {
-  return Math.round(String(title).length * 8.5);
+function summarizeRatings(results) {
+  let green = 0;
+  let orange = 0;
+  let red = 0;
+  for (const r of results || []) {
+    if (r.score >= 7) green += 1;
+    else if (r.score >= 4) orange += 1;
+    else red += 1;
+  }
+  return { green, orange, red, total: green + orange + red };
 }
 
-app.listen(PORT, () => {
-  console.log(`Yoast analyzer listening on ${PORT}${SECRET ? " (secured)" : " (NO SECRET SET)"}`);
-});
+/**
+ * Character-weighted pixel width approximation for Yoast's ~600px Arial 20px SEO title bar.
+ */
+function measureTitleWidth(title) {
+  const s = String(title || "");
+  let width = 0;
+  for (const ch of s) {
+    if ("ilIjrt.,:;!'| ".includes(ch)) width += 4.5;
+    else if ("mwMW".includes(ch)) width += 13.5;
+    else if (ch >= "A" && ch <= "Z") width += 10.5;
+    else width += 8.2;
+  }
+  return Math.round(width);
+}
+
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Yoast analyzer listening on ${PORT}${SECRET ? " (secured)" : " (NO SECRET SET)"}`);
+  });
+}
+
+module.exports = { app, analyzePaper, measureTitleWidth, summarizeRatings };

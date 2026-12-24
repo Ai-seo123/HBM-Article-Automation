@@ -381,25 +381,48 @@ async def run_comprehensive_qa(
     post_id: int,
     docx_source: Optional[Dict[str, Any]] = None,
     client_instructions: Optional[Dict[str, Any]] = None,
+    preloaded_snapshot: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Execute authoritative 10-category read-only QA audit against WordPress draft.
     Guarantees zero write requests to WordPress.
+    Supports optional preloaded_snapshot (for sites like HomeBusinessMag that require
+    authenticated normal-Chrome read-only GET snapshots).
     """
-    # 1. Fetch site credentials securely server-side
+    # 1. Fetch site configuration cleanly server-side
     site = site_service.get_site(site_id)
     if not site:
         raise ValueError(f"Destination site #{site_id} not found in database.")
 
-    # 2. Strictly read-only GET fetch of post, media, categories, and author
-    post = await wp_service.get_post(
-        post_id=post_id,
-        site_url=site.url,
-        username=site.username,
-        app_password=site.app_password,
-    )
-    if not post or post.get("id") != post_id:
-        raise ValueError(f"Post #{post_id} could not be retrieved from {site.url}.")
+    # 2. Load post, author, media, categories (from read-only snapshot or server-side GET)
+    if preloaded_snapshot is not None:
+        post = preloaded_snapshot.get("post") or {}
+        if not post or post.get("id") != post_id:
+            raise ValueError(f"Snapshot post ID mismatch for Post #{post_id}.")
+        author_data = preloaded_snapshot.get("author_data") or {}
+        media_data = preloaded_snapshot.get("media_data") or {}
+        all_site_categories = preloaded_snapshot.get("categories") or []
+        preloaded_dup_check = preloaded_snapshot.get("duplicate_preflight")
+    else:
+        post = await wp_service.get_post(
+            post_id=post_id,
+            site_url=site.url,
+            username=site.username,
+            app_password=site.app_password,
+        )
+        if not post or post.get("id") != post_id:
+            raise ValueError(f"Post #{post_id} could not be retrieved from {site.url}.")
+        author_id_tmp = post.get("author")
+        author_data = await wp_service.get_user(author_id_tmp, site.url, site.username, site.app_password) if author_id_tmp else {}
+        media_data = {}
+        fm_id_tmp = post.get("featured_media")
+        if fm_id_tmp:
+            try:
+                media_data = await wp_service.get_media(fm_id_tmp, site.url, site.username, site.app_password)
+            except Exception:
+                media_data = {}
+        all_site_categories = await wp_service.get_categories(site.url, site.username, site.app_password)
+        preloaded_dup_check = None
 
     # Gather post fields safely
     post_title_raw = post.get("title", {})
@@ -414,19 +437,11 @@ async def run_comprehensive_qa(
     post_tags = post.get("tags", [])
     post_meta = post.get("meta", {}) or {}
 
-    # Fetch referenced author & media via read-only GET
-    author_data = await wp_service.get_user(author_id, site.url, site.username, site.app_password) if author_id else {}
-    author_name = author_data.get("name") or author_data.get("slug") or f"User #{author_id}"
+    author_verified = bool(author_data and (author_data.get("name") or author_data.get("slug")))
+    author_name = (author_data.get("name") or author_data.get("slug")) if author_verified else (f"User #{author_id}" if author_id else "")
 
-    media_data = {}
-    if featured_media_id:
-        try:
-            media_data = await wp_service.get_media(featured_media_id, site.url, site.username, site.app_password)
-        except Exception:
-            media_data = {}
-
-    all_site_categories = await wp_service.get_categories(site.url, site.username, site.app_password)
     cat_id_to_name = {c["id"]: c["name"] for c in all_site_categories if "id" in c and "name" in c}
+    categories_verified = (not post_categories) or all(cid in cat_id_to_name for cid in post_categories)
     assigned_category_names = [cat_id_to_name.get(cid, f"Category #{cid}") for cid in post_categories]
 
     # 3. Resolve Optional Source Document
@@ -1425,7 +1440,19 @@ async def run_comprehensive_qa(
 
     # Check 5.2: Alt Text Describes Image
     alt_text = media_data.get("alt_text") or ""
-    if not alt_text:
+    media_missing_meta = bool(featured_media_id and not media_data)
+    if media_missing_meta:
+        add_check(
+            "images",
+            "alt_text_describes_image",
+            "Alt Text Present and Descriptive",
+            "NOT VERIFIABLE",
+            f"Featured media #{featured_media_id} metadata was unavailable; alt text could not be verified.",
+            {"featured_media_id": featured_media_id},
+            f"Featured Media #{featured_media_id} Alt Text",
+            None,
+        )
+    elif not alt_text:
         image_issues_table.append({
             "image_id": featured_media_id or "None",
             "location": f"Featured Media #{featured_media_id} Alt Text" if has_featured else "Featured Image Alt Text",
@@ -1460,7 +1487,18 @@ async def run_comprehensive_qa(
 
     # Check 5.3: Image Title Attribute
     img_title = (media_data.get("title", {}) or {}).get("rendered") or ""
-    if not img_title:
+    if media_missing_meta:
+        add_check(
+            "images",
+            "title_attribute",
+            "Image Title Attribute Present",
+            "NOT VERIFIABLE",
+            f"Featured media #{featured_media_id} metadata was unavailable; title attribute could not be verified.",
+            {"featured_media_id": featured_media_id},
+            f"Featured Media #{featured_media_id} Title",
+            None,
+        )
+    elif not img_title:
         image_issues_table.append({
             "image_id": featured_media_id or "None",
             "location": f"Featured Media #{featured_media_id} Title" if has_featured else "Featured Image Title Attribute",
@@ -1499,7 +1537,18 @@ async def run_comprehensive_qa(
     require_credit = bool((client_instructions or {}).get("require_image_credit"))
     has_hyperlink = bool(re.search(r"<a\s+[^>]*href=", caption_raw, re.IGNORECASE))
 
-    if not caption_raw.strip():
+    if media_missing_meta:
+        add_check(
+            "images",
+            "image_source_credit_plain_text",
+            "Image Source Credit Formatting",
+            "NOT VERIFIABLE",
+            f"Featured media #{featured_media_id} metadata was unavailable; caption could not be verified.",
+            {"featured_media_id": featured_media_id},
+            f"Featured Media #{featured_media_id} Caption",
+            None,
+        )
+    elif not caption_raw.strip():
         if require_credit:
             image_issues_table.append({
                 "image_id": featured_media_id or "None",
@@ -1567,7 +1616,18 @@ async def run_comprehensive_qa(
         )
 
     # Check 5.5: Featured Image File Size <= 100 KB (Legacy: image_size_under_100kb)
-    if not has_featured:
+    if media_missing_meta:
+        add_check(
+            "images",
+            "image_size_under_100kb",
+            "Featured Image File Size <= 100 KB",
+            "NOT VERIFIABLE",
+            f"Featured media #{featured_media_id} metadata unavailable; file size could not be verified.",
+            {"featured_media_id": featured_media_id},
+            f"Featured Media #{featured_media_id}",
+            None,
+        )
+    elif not has_featured:
         add_check(
             "images",
             "image_size_under_100kb",
@@ -2143,7 +2203,18 @@ async def run_comprehensive_qa(
     # =========================================================================
     
     # Check 7.1: Primary Category Assigned
-    if not assigned_category_names or assigned_category_names == ["Uncategorized"]:
+    if post_categories and not categories_verified:
+        add_check(
+            "categories_and_tags",
+            "primary_category",
+            "Primary Category Assigned",
+            "NOT VERIFIABLE",
+            f"Category IDs {post_categories} could not be resolved because site category list was unavailable.",
+            assigned_category_names,
+            "WordPress Post Categories",
+            None,
+        )
+    elif not assigned_category_names or assigned_category_names == ["Uncategorized"]:
         add_check(
             "categories_and_tags",
             "primary_category",
@@ -2319,30 +2390,53 @@ async def run_comprehensive_qa(
     
     # Check 8.1: Prohibited Author Check (Naveen Shukla / webdev / admin)
     author_lower = author_name.strip().lower()
-    is_prohibited = any(p in author_lower for p in PROHIBITED_AUTHORS)
-    if is_prohibited:
+    if author_id and not author_verified:
         add_check(
             "author",
             "prohibited_author_check",
             "Prohibited Author Check (Never Naveen Shukla or Admin)",
-            "FAIL",
-            f"CRITICAL: Author is currently assigned to '{author_name}', which is a prohibited account. Must be reassigned to Richard Henderson or specified author.",
-            author_name,
-            "WordPress Post Author field",
-            f"In WordPress Post Settings, change the author assignment from prohibited account '{author_name}' to Richard Henderson or the specified author.",
-            "Richard",
-        )
-    else:
-        add_check(
-            "author",
-            "prohibited_author_check",
-            "Prohibited Author Check (Never Naveen Shukla or Admin)",
-            "PASS",
-            f"Author assignment '{author_name}' verified safe (not Naveen Shukla or admin).",
-            author_name,
+            "NOT VERIFIABLE",
+            f"WordPress author account #{author_id} details were unavailable; author identity could not be verified.",
+            {"author_id": author_id},
             "WordPress Post Author field",
             None,
         )
+    elif not author_id:
+        add_check(
+            "author",
+            "prohibited_author_check",
+            "Prohibited Author Check (Never Naveen Shukla or Admin)",
+            "NOT VERIFIABLE",
+            "Draft has no author ID assigned.",
+            None,
+            "WordPress Post Author field",
+            None,
+        )
+    else:
+        is_prohibited = any(p in author_lower for p in PROHIBITED_AUTHORS)
+        if is_prohibited:
+            add_check(
+                "author",
+                "prohibited_author_check",
+                "Prohibited Author Check (Never Naveen Shukla or Admin)",
+                "FAIL",
+                f"CRITICAL: Author is currently assigned to '{author_name}', which is a prohibited account. Must be reassigned to Richard Henderson or specified author.",
+                author_name,
+                "WordPress Post Author field",
+                f"In WordPress Post Settings, change the author assignment from prohibited account '{author_name}' to Richard Henderson or the specified author.",
+                "Richard",
+            )
+        else:
+            add_check(
+                "author",
+                "prohibited_author_check",
+                "Prohibited Author Check (Never Naveen Shukla or Admin)",
+                "PASS",
+                f"Author assignment '{author_name}' verified safe (not Naveen Shukla or admin).",
+                author_name,
+                "WordPress Post Author field",
+                None,
+            )
 
     # Check 8.2: Author Matches Instructions or Defaults to Richard Henderson
     instructions_available = bool(
@@ -2546,8 +2640,11 @@ async def run_comprehensive_qa(
             None,
         )
 
-    # Check 9.3: WordPress Duplicate Post Check (read-only search)
-    dup_check = await wp_service.check_duplicate(post_title, site.url, site.username, site.app_password)
+    # Check 9.3: WordPress Duplicate Post Check (read-only search / preloaded browser preflight)
+    if preloaded_dup_check is not None:
+        dup_check = preloaded_dup_check
+    else:
+        dup_check = await wp_service.check_duplicate(post_title, site.url, site.username, site.app_password)
     existing_posts = dup_check.get("existing_posts") or []
     # Ignore the post itself if it's the draft being audited
     other_duplicates = [p for p in existing_posts if p.get("id") != post_id]
@@ -2562,6 +2659,17 @@ async def run_comprehensive_qa(
             "WordPress Posts Database",
             f"Investigate existing WordPress post(s) #{[p.get('id') for p in other_duplicates]} with matching titles; if obsolete, move old post to draft.",
             "Espial team",
+        )
+    elif dup_check.get("unchecked"):
+        add_check(
+            "duplicate_check",
+            "duplicate_post_check",
+            "No Pre-Existing Duplicate Post on WordPress",
+            "NOT VERIFIABLE",
+            dup_check.get("reason") or "WordPress duplicate search could not be verified.",
+            dup_check,
+            "WordPress Posts Database",
+            None,
         )
     else:
         add_check(
@@ -3034,6 +3142,7 @@ async def run_comprehensive_qa(
     total_warning = 0
     total_na = 0
     total_inconclusive = 0
+    total_not_verifiable = 0
 
     all_checks = []
     for cat_key, items in categories_output.items():
@@ -3048,6 +3157,9 @@ async def run_comprehensive_qa(
                 total_warning += 1
             elif st == "NOT APPLICABLE":
                 total_na += 1
+            elif st == "NOT VERIFIABLE":
+                total_not_verifiable += 1
+                total_inconclusive += 1
             elif st == "INCONCLUSIVE":
                 total_inconclusive += 1
 
@@ -3110,6 +3222,7 @@ async def run_comprehensive_qa(
             "warning": total_warning,
             "not_applicable": total_na,
             "inconclusive": total_inconclusive,
+            "not_verifiable": total_not_verifiable,
         },
         "categories": categories_output,
         "tables": {

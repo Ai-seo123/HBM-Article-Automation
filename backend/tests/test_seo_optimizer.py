@@ -59,5 +59,45 @@ class TestSEOOptimizer(unittest.TestCase):
         opt, added = inject_external_authority_links(html, "Some Keyphrase")
         self.assertTrue(any(domain in opt for domain in ["entrepreneur.com", "forbes.com"]))
 
+    def test_format_blog_headings_bold_and_title_case_all_words(self):
+        from services.seo_optimizer import format_blog_headings
+        html = (
+            '<h1>best 24/7 ai answering services: who picks up at 2 am?</h1>\n'
+            '<p>Normal paragraph text stays untouched with lowercase and no bold.</p>\n'
+            '<h2 style="font-weight: normal;">how ai answering services work for teams</h2>\n'
+            '<p>Another regular paragraph mentioning features &amp; pricing.</p>\n'
+            '<h3><strong>step 1:</strong> comparing <a href="https://example.com">call routing &amp; support</a></h3>\n'
+        )
+        formatted, changes = format_blog_headings(html)
+        self.assertIn(
+            '<h1><strong>Best 24/7 AI Answering Services: Who Picks Up At 2 Am?</strong></h1>',
+            formatted,
+        )
+        self.assertIn(
+            '<h2><strong>How AI Answering Services Work For Teams</strong></h2>',
+            formatted,
+        )
+        self.assertIn(
+            '<h3><strong>Step 1: Comparing <a href="https://example.com">Call Routing &amp; Support</a></strong></h3>',
+            formatted,
+        )
+        # Ensure no double <strong> nesting
+        self.assertNotIn("<strong><strong>", formatted)
+        # Ensure paragraphs remain completely untouched
+        self.assertIn("<p>Normal paragraph text stays untouched with lowercase and no bold.</p>", formatted)
+        self.assertIn("<p>Another regular paragraph mentioning features &amp; pricing.</p>", formatted)
+        self.assertEqual(len(changes), 3)
+
+    def test_lowercase_it_vs_uppercase_it_acronym_in_headings(self):
+        from services.seo_optimizer import format_blog_headings
+        html = (
+            "<h2>does it work when it supports growing IT teams?</h2>\n"
+            "<p>Paragraph keeps it lowercase and IT uppercase.</p>\n"
+        )
+        formatted, _ = format_blog_headings(html)
+        self.assertIn("<h2><strong>Does It Work When It Supports Growing IT Teams?</strong></h2>", formatted)
+        self.assertIn("<p>Paragraph keeps it lowercase and IT uppercase.</p>", formatted)
+
+
 if __name__ == "__main__":
     unittest.main()

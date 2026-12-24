@@ -1,7 +1,9 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import { getHbmBookmarkletUrl } from '../utils/hbmBookmarklet'
+import { getHbmBookmarkletUrl, getHbmQaReadOnlyBookmarkletUrl } from '../utils/hbmBookmarklet'
+import { normalizeJobToProcessResult } from '../utils/seoQualityHelpers'
+import SeoQualityPanel from '../components/SeoQualityPanel'
 import { API_BASE } from '../config'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -64,6 +66,9 @@ function QABadge({ status }) {
   }
   if (status === 'NOT APPLICABLE') {
     return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-300">NOT APPLICABLE</span>
+  }
+  if (status === 'NOT VERIFIABLE') {
+    return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300">NOT VERIFIABLE</span>
   }
   if (status === 'INCONCLUSIVE') {
     return <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 border border-purple-200">INCONCLUSIVE</span>
@@ -170,132 +175,88 @@ export default function Dashboard() {
   const [processResult, setProcessResult] = useState(null)
   const [processError, setProcessError] = useState(null)
   const [wpLoginJobId, setWpLoginJobId] = useState(null)
+  const [wpLoginMessageId, setWpLoginMessageId] = useState(null)
   const [awaitingWpLogin, setAwaitingWpLogin] = useState(false)
   const [wpHandoffCode, setWpHandoffCode] = useState('')
+  const [wpActiveTokenReused, setWpActiveTokenReused] = useState(false)
+  const userSelectedSiteRef = useRef(false)
+  const restoredHbmJobRef = useRef(false)
+  const selectedMessageIdRef = useRef(null)
+
+  useEffect(() => {
+    selectedMessageIdRef.current = selectedMessage ? String(selectedMessage.id) : null
+  }, [selectedMessage])
 
   useEffect(() => {
     let cancelled = false
     async function restoreLatestCompletedHbmJob() {
       try {
         const res = await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/latest-completed`)
-        if (!res.ok || cancelled) return
+        if (!res.ok || cancelled || selectedMessageIdRef.current) return
         const data = await res.json()
         const job = data?.job
-        if (!job || cancelled) return
-        const payload = job.draft_payload || {}
+        if (!job || cancelled || selectedMessageIdRef.current) return
+        restoredHbmJobRef.current = true
         setActiveStep('completed')
-        setProcessResult((prev) => prev || ({
-          status: 'completed',
-          stage_statuses: {
-            docx_download: 'completed',
-            docx_extraction: 'completed',
-            duplicate_check: 'completed',
-            gemini_content: 'completed',
-            seo_metadata: 'completed',
-            links_processing: 'completed',
-            yoast_validation: 'completed',
-            featured_image: 'completed',
-            wp_draft: 'completed',
-            qa_verification: 'completed',
-          },
-          ai_result: {
-            title: payload.title || '',
-            slug: payload.slug || '',
-            focus_keyphrase: payload.focus_keyphrase || payload.title || '',
-            meta_description: payload.excerpt || '',
-            excerpt: payload.excerpt || '',
-          },
-          envato_result: {
-            status: 'PASSED',
-          },
-          qa_result: {
-            status: 'PASSED',
-          },
-          draft_result: {
-            status: 'success',
-            data: {
-              id: job.wp_post_id,
-              post_id: job.wp_post_id,
-              post_status: job.wp_post_status || 'draft',
-              link: job.draft_url,
-              edit_url: job.edit_url,
-            },
-          },
-          article: {
-            filename: payload.title || 'Completed HBM Draft',
-          },
-          destination: {
-            site_name: 'HomeBusinessMag',
-            post_id: job.wp_post_id,
-            post_status: job.wp_post_status || 'draft',
-            primary_category: payload.category_primary || '',
-            category_primary: payload.category_primary || '',
-            draft_url: job.draft_url,
-            edit_url: job.edit_url,
-          },
-        }))
-      } catch (_) {}
+        setProcessResult((prev) => prev || normalizeJobToProcessResult(job))
+      } catch (_) { }
     }
     restoreLatestCompletedHbmJob()
     return () => { cancelled = true }
   }, [])
 
+  // Auto-sync site selector to HomeBusinessMag only for mount-restored HBM jobs, never overriding manual site selection
+  useEffect(() => {
+    if (!restoredHbmJobRef.current || userSelectedSiteRef.current || sites.length === 0) return
+    if (processResult?.destination?.site_name !== 'HomeBusinessMag') return
+    const hbmSite = sites.find((s) => (s.url || '').toLowerCase().includes('homebusinessmag.com'))
+    if (hbmSite) {
+      setSelectedSiteId(String(hbmSite.id))
+      restoredHbmJobRef.current = false
+    }
+  }, [sites, processResult])
+
   useEffect(() => {
     if (!awaitingWpLogin || !wpLoginJobId) return
+    let active = true
+    const boundJobId = wpLoginJobId
+    const boundMessageId = wpLoginMessageId ? String(wpLoginMessageId) : null
     const timer = setInterval(async () => {
       try {
-        const res = await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/${wpLoginJobId}`)
-        if (!res.ok) return
+        const res = await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/${boundJobId}`)
+        if (!res.ok || !active) return
         const job = await res.json()
+        if (!active) return
+        const currentSelectedMsgId = selectedMessageIdRef.current
+        const isStaleMessagePoll = Boolean(boundMessageId && currentSelectedMsgId && boundMessageId !== currentSelectedMsgId)
         if (job.status === 'logged_in') {
           setAwaitingWpLogin(false)
           clearInterval(timer)
-          handleProcess()
+          if (!isStaleMessagePoll) handleProcess()
         } else if (job.status === 'completed') {
           setAwaitingWpLogin(false)
           setWpLoginJobId(null)
+          setWpLoginMessageId(null)
           setProcessing(false)
-          setActiveStep('completed')
-          setProcessResult((prev) => ({
-            ...(prev || {}),
-            status: 'completed',
-            stage_statuses: {
-              ...(prev?.stage_statuses || {}),
-              wp_draft: 'completed',
-              qa_verification: 'completed',
-            },
-            draft_result: {
-              status: 'success',
-              data: {
-                id: job.wp_post_id,
-                post_id: job.wp_post_id,
-                post_status: job.wp_post_status || 'draft',
-                link: job.draft_url,
-                edit_url: job.edit_url,
-              },
-            },
-            destination: {
-              ...(prev?.destination || {}),
-              site_name: 'HomeBusinessMag',
-              post_id: job.wp_post_id,
-              post_status: job.wp_post_status || 'draft',
-              primary_category: prev?.destination?.primary_category || prev?.ai_result?.category_primary || '',
-              draft_url: job.draft_url,
-              edit_url: job.edit_url,
-            },
-          }))
           clearInterval(timer)
+          if (!isStaleMessagePoll) {
+            setActiveStep('completed')
+            setProcessResult((prev) => normalizeJobToProcessResult(job, prev))
+          }
         } else if (['cancelled', 'failed', 'timeout'].includes(job.status)) {
           setAwaitingWpLogin(false)
           setWpLoginJobId(null)
+          setWpLoginMessageId(null)
           setProcessing(false)
-          setProcessError(job.error_message || `WordPress login ${job.status}.`)
           clearInterval(timer)
+          if (!isStaleMessagePoll) {
+            setProcessError(job.error_message || `WordPress login ${job.status}.`)
+          }
         }
       } catch (_) { }
     }, 2000)
-    return () => clearInterval(timer)
-  }, [awaitingWpLogin, wpLoginJobId])
+    return () => { active = false; clearInterval(timer) }
+  }, [awaitingWpLogin, wpLoginJobId, wpLoginMessageId])
 
   async function handleCancelWpLogin() {
     if (!wpLoginJobId) return
@@ -304,6 +265,8 @@ export default function Dashboard() {
     } catch (_) { }
     setAwaitingWpLogin(false)
     setWpLoginJobId(null)
+    setWpLoginMessageId(null)
+    setWpActiveTokenReused(false)
     setProcessing(false)
     setProcessError('WordPress login cancelled by user.')
   }
@@ -338,6 +301,39 @@ export default function Dashboard() {
   const [qaFilterStatus, setQaFilterStatus] = useState('all') // 'all' | 'issues' | 'pass' | 'na'
   const [expandedQaCategories, setExpandedQaCategories] = useState({})
   const [qaActiveTab, setQaActiveTab] = useState('all_checks') // 'all_checks' | 'broken_links' | 'image_issues' | 'content_diff' | 'yoast'
+  const [hbmQaSession, setHbmQaSession] = useState(null)
+  const [hbmQaModeRequired, setHbmQaModeRequired] = useState(false)
+  const [copiedQaBookmarklet, setCopiedQaBookmarklet] = useState(false)
+  const [copiedQaCode, setCopiedQaCode] = useState(false)
+  const [qaManualCopyFallback, setQaManualCopyFallback] = useState(null)
+
+  const copyTextSafely = useCallback(async (text) => {
+    if (!text) return false
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text)
+        return true
+      }
+    } catch (_) {
+      // Fall through to execCommand fallback
+    }
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.top = '-9999px'
+      ta.style.left = '-9999px'
+      document.body.appendChild(ta)
+      ta.focus()
+      ta.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+      return Boolean(ok)
+    } catch (_) {
+      return false
+    }
+  }, [])
 
   const toggleQaCategory = (catKey) => {
     setExpandedQaCategories(prev => ({ ...prev, [catKey]: !prev[catKey] }))
@@ -385,15 +381,19 @@ export default function Dashboard() {
     }
 
     try {
-      const res = await fetch(`${API_BASE}/api/qa/run`, {
+      const bodyPayload = {
+        site_id: Number(selectedSiteId),
+        post_id: Number(selectedQaDraft.id),
+        docx_source: docxSourcePayload,
+        client_instructions: clientInstructions,
+      }
+      if (hbmQaModeRequired && hbmQaSession?.qa_session_id) {
+        bodyPayload.qa_session_id = hbmQaSession.qa_session_id
+      }
+      const res = await (authFetch || fetch)(`${API_BASE}/api/qa/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          site_id: Number(selectedSiteId),
-          post_id: Number(selectedQaDraft.id),
-          docx_source: docxSourcePayload,
-          client_instructions: clientInstructions,
-        }),
+        body: JSON.stringify(bodyPayload),
       })
 
       if (!res.ok) {
@@ -415,24 +415,61 @@ export default function Dashboard() {
     }
   }
 
+  const startHbmQaSession = useCallback(async (siteId) => {
+    setQaManualCopyFallback(null)
+    try {
+      const sRes = await (authFetch || fetch)(`${API_BASE}/api/qa/hbm-session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ site_id: Number(siteId) }),
+      })
+      if (sRes.ok) {
+        const sData = await sRes.json()
+        setHbmQaSession({
+          qa_session_id: sData.qa_session_id,
+          handoff_code: sData.handoff_code,
+          snapshot_post_ids: [],
+          last_snapshot_post_id: null,
+        })
+        return sData
+      }
+    } catch (_) { }
+    return null
+  }, [authFetch])
+
   // Fetch existing drafts for QA Only mode (Strictly read-only GET request)
   const fetchQaDrafts = useCallback(async (siteId) => {
     const targetSiteId = siteId || selectedSiteId
     if (!targetSiteId) {
       setQaDrafts([])
       setSelectedQaDraft(null)
+      setHbmQaModeRequired(false)
+      setHbmQaSession(null)
+      setQaManualCopyFallback(null)
       return
     }
+    const siteObj = sites.find(s => String(s.id) === String(targetSiteId))
+    const isHbm = (siteObj?.url || '').toLowerCase().includes('homebusinessmag.com')
     setQaDraftsLoading(true)
     setQaDraftsError(null)
     try {
       const res = await fetch(`${API_BASE}/api/wordpress/sites/${targetSiteId}/drafts`)
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
-        throw new Error(err.detail || `Failed to fetch drafts (HTTP ${res.status})`)
+        const detailMsg = err.detail || `Failed to fetch drafts (HTTP ${res.status})`
+        if (isHbm && (res.status === 401 || res.status === 403 || detailMsg.includes('rest_forbidden') || detailMsg.includes('HTTP 400'))) {
+          setHbmQaModeRequired(true)
+          setQaDrafts([])
+          setSelectedQaDraft(null)
+          await startHbmQaSession(targetSiteId)
+          return
+        }
+        throw new Error(detailMsg)
       }
       const data = await res.json()
       const drafts = data.drafts || []
+      setHbmQaModeRequired(false)
+      setHbmQaSession(null)
       setQaDrafts(drafts)
       if (drafts.length > 0) {
         setSelectedQaDraft(prev => {
@@ -450,13 +487,46 @@ export default function Dashboard() {
     } finally {
       setQaDraftsLoading(false)
     }
-  }, [selectedSiteId])
+  }, [selectedSiteId, sites, startHbmQaSession])
 
   useEffect(() => {
     if (workflowMode === 'qa_only' && selectedSiteId) {
+      setQaAuditResult(null)
+      setQaAuditError(null)
       fetchQaDrafts(selectedSiteId)
     }
   }, [workflowMode, selectedSiteId, fetchQaDrafts])
+
+  useEffect(() => {
+    if (workflowMode !== 'qa_only' || !hbmQaModeRequired || !hbmQaSession?.qa_session_id) return
+    const timer = setInterval(async () => {
+      try {
+        const res = await (authFetch || fetch)(`${API_BASE}/api/qa/hbm-session/${hbmQaSession.qa_session_id}`)
+        if (!res.ok) return
+        const data = await res.json()
+        setHbmQaSession(prev => prev ? {
+          ...prev,
+          snapshot_post_ids: data.snapshot_post_ids || [],
+          last_snapshot_post_id: data.last_snapshot_post_id || null,
+        } : prev)
+        if (Array.isArray(data.drafts) && data.drafts.length > 0) {
+          setQaDrafts(data.drafts)
+          setSelectedQaDraft(prev => {
+            if (prev) {
+              const keep = data.drafts.find(d => String(d.id) === String(prev.id))
+              if (keep) return keep
+            }
+            if (data.last_snapshot_post_id) {
+              const snapMatch = data.drafts.find(d => Number(d.id) === Number(data.last_snapshot_post_id))
+              if (snapMatch) return snapMatch
+            }
+            return data.drafts[0]
+          })
+        }
+      } catch (_) { }
+    }, 2500)
+    return () => clearInterval(timer)
+  }, [workflowMode, hbmQaModeRequired, hbmQaSession?.qa_session_id, authFetch])
 
   // ── Initialization
   useEffect(() => {
@@ -483,7 +553,7 @@ export default function Dashboard() {
         const data = await res.json()
         const siteList = data.sites || []
         setSites(siteList)
-        if (siteList.length > 0 && !selectedSiteId) {
+        if (siteList.length > 0 && !selectedSiteId && !userSelectedSiteRef.current && !restoredHbmJobRef.current) {
           const defaultSite = siteList.find(s => s.is_default) || siteList[0]
           setSelectedSiteId(String(defaultSite.id))
         }
@@ -628,18 +698,22 @@ export default function Dashboard() {
     if (!selectedProject) {
       setMessages([])
       setSelectedMessage(null)
+      selectedMessageIdRef.current = null
       setMessagesError(null)
       return
     }
     setMessagesLoading(true)
     setMessagesError(null)
+    selectedMessageIdRef.current = null
     setSelectedMessage(null)
     setMsgDetail(null)
     setSelectedAttachment(null)
     setSelectedImage(null)
+    restoredHbmJobRef.current = false
     resetProcessing()
 
     const controller = new AbortController()
+    const requestProjectId = String(selectedProject.id)
     const timeoutId = setTimeout(() => {
       controller.abort()
     }, 25000)
@@ -656,13 +730,16 @@ export default function Dashboard() {
           return r.json()
         })
         .then(d => {
+          if (controller.signal.aborted || String(selectedProject?.id || '') !== requestProjectId) return
           setMessages(d.messages ?? [])
           setMessagesError(null)
         })
         .catch(err => {
-          if (err?.name === 'AbortError') {
-            setMessagesError('Request timed out while loading messages from Basecamp. Please try again.')
-          } else {
+          if (controller.signal.aborted || err?.name === 'AbortError') {
+            if (err?.name === 'AbortError' && String(selectedProject?.id || '') === requestProjectId) {
+              setMessagesError('Request timed out while loading messages from Basecamp. Please try again.')
+            }
+          } else if (String(selectedProject?.id || '') === requestProjectId) {
             setMessages([])
             setMessagesError(err?.message || 'Could not load messages from Basecamp.')
           }
@@ -685,6 +762,9 @@ export default function Dashboard() {
       setSelectedProvider(dashboardProvider)
       return
     }
+    const requestMessageId = String(selectedMessage.id)
+    selectedMessageIdRef.current = requestMessageId
+    restoredHbmJobRef.current = false
     setDetailLoading(true)
     setMsgDetail(null)
     setSelectedAttachment(null)
@@ -709,6 +789,7 @@ export default function Dashboard() {
           return r.json()
         })
         .then(d => {
+          if (controller.signal.aborted || selectedMessageIdRef.current !== requestMessageId) return
           setMsgDetail(d)
           // Auto search query from subject
           if (d.subject) setImageSearchQuery(d.subject)
@@ -720,13 +801,16 @@ export default function Dashboard() {
           }
         })
         .catch(err => {
+          if (controller.signal.aborted || selectedMessageIdRef.current !== requestMessageId) return
           if (err?.name !== 'AbortError') {
             setSelectedProvider(dashboardProvider)
           }
         })
         .finally(() => {
           clearTimeout(timeoutId)
-          setDetailLoading(false)
+          if (selectedMessageIdRef.current === requestMessageId) {
+            setDetailLoading(false)
+          }
         })
 
     return () => {
@@ -780,6 +864,12 @@ export default function Dashboard() {
     setSelectedWordCount(0)
     setTargetLinkUrl('')
     setLinkAttachError(null)
+    // Preserve active in-flight handoff job/token if awaiting login or mid-execution
+    if (!awaitingWpLogin && !processing && !resuming) {
+      setWpLoginJobId(null)
+      setWpLoginMessageId(null)
+      setWpHandoffCode('')
+    }
   }
 
   function handleImageFileUpload(e) {
@@ -845,8 +935,30 @@ export default function Dashboard() {
         setPausedSession(null)
         setProcessResult(data)
         setWpLoginJobId(data.wp_login_job_id)
+        setWpLoginMessageId(selectedMessage.id)
         setAwaitingWpLogin(true)
+        setWpActiveTokenReused(false)
         setProcessError(null)
+        try {
+          const tokRes = await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/${data.wp_login_job_id}/handoff-token?reuse_if_active=true`, { method: 'POST' })
+          if (tokRes.ok) {
+            const tokData = await tokRes.json()
+            if (tokData.active_token_reused) {
+              setWpActiveTokenReused(true)
+            } else if (tokData.handoff_token) {
+              setWpActiveTokenReused(false)
+              setWpHandoffCode(`${tokData.job_id}|${tokData.handoff_token}`)
+            }
+          } else {
+            setWpHandoffCode('')
+            setWpActiveTokenReused(false)
+            setProcessError('Draft payload is ready, but could not refresh the One-Time Code. Please cancel and retry.')
+          }
+        } catch (_) {
+          setWpHandoffCode('')
+          setWpActiveTokenReused(false)
+          setProcessError('Draft payload is ready, but could not reach the backend to refresh the One-Time Code.')
+        }
         return
       }
 
@@ -870,6 +982,23 @@ export default function Dashboard() {
       setProcessError('Error resuming workflow: ' + err.message)
     } finally {
       setResuming(false)
+    }
+  }
+
+  async function handleGenerateFreshWpCode() {
+    if (!wpLoginJobId) return
+    setProcessError(null)
+    try {
+      const tokRes = await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/${wpLoginJobId}/handoff-token`, { method: 'POST' })
+      if (tokRes.ok) {
+        const tokData = await tokRes.json()
+        setWpActiveTokenReused(false)
+        setWpHandoffCode(`${tokData.job_id}|${tokData.handoff_token}`)
+      } else {
+        setProcessError('Could not generate a fresh One-Time Code. Please cancel and retry.')
+      }
+    } catch (_) {
+      setProcessError('Could not reach the backend to generate a fresh One-Time Code.')
     }
   }
 
@@ -1013,7 +1142,9 @@ export default function Dashboard() {
       const data = await res.json()
       if ((data.status === 'awaiting_wp_login' || data.status === 'awaiting_wp_draft') && data.wp_login_job_id) {
         setWpLoginJobId(data.wp_login_job_id)
+        setWpLoginMessageId(selectedMessage.id)
         setAwaitingWpLogin(true)
+        setWpActiveTokenReused(false)
         setProcessError(null)
         try {
           const tokRes = await (authFetch || fetch)(`${API_BASE}/api/wp-worker/jobs/${data.wp_login_job_id}/handoff-token`, { method: 'POST' })
@@ -1069,40 +1200,58 @@ export default function Dashboard() {
 
   // ── Pipeline Status Helper
   function getStepStatus(stepKey) {
+    const persisted = processResult?.stage_statuses || pausedSession?.stage_statuses || {}
     if (stepKey === 'site') return selectedSiteId ? 'completed' : 'pending'
     if (stepKey === 'basecamp') return connected ? 'completed' : 'pending'
     if (stepKey === 'docx') {
       if (processing && activeStep === 'docx') return 'processing'
-      if (pausedSession || processResult) return 'completed'
+      if (persisted.docx_extraction === 'completed' || persisted.docx_download === 'completed') return 'completed'
+      if (persisted.docx_extraction === 'failed' || persisted.docx_download === 'failed') return 'failed'
+      if (persisted.docx_extraction === 'not_verifiable' || persisted.docx_download === 'not_verifiable') return 'not_verifiable'
+      if (pausedSession) return 'completed'
       return selectedAttachment ? 'completed' : 'pending'
     }
     if (stepKey === 'duplicate') {
       if (processing && activeStep === 'duplicate') return 'processing'
       if (processResult?.duplicate_result?.status === 'DUPLICATE FOUND' || processResult?.status === 'duplicate') return 'duplicate'
-      if (pausedSession || processResult?.status === 'completed' || processResult?.duplicate_result?.status === 'PASSED') return 'completed'
+      if (persisted.duplicate_check === 'not_verifiable') return 'not_verifiable'
+      if (persisted.duplicate_check === 'completed') return 'completed'
+      if (persisted.duplicate_check === 'failed') return 'failed'
+      if (pausedSession || processResult?.duplicate_result?.status === 'PASSED') return 'completed'
       return 'pending'
     }
     if (stepKey === 'seo') {
       if (activeStep === 'seo' && processing) return 'processing'
+      if (persisted.seo_metadata === 'completed' || persisted.gemini_content === 'completed') return 'completed'
+      if (persisted.seo_metadata === 'failed' || persisted.gemini_content === 'failed') return 'failed'
       if (pausedSession?.ai_result?.focus_keyphrase || processResult?.ai_result?.focus_keyphrase || processResult?.yoast_result?.status === 'PASSED') return 'completed'
+      if (persisted.seo_metadata === 'not_verifiable' || persisted.gemini_content === 'not_verifiable') return 'not_verifiable'
       return 'pending'
     }
     if (stepKey === 'image') {
       if (pausedSession) return 'paused'
       if (activeStep === 'image' && (processing || resuming)) return 'processing'
+      if (persisted.featured_image === 'completed') return 'completed'
+      if (persisted.featured_image === 'failed') return 'failed'
       if (processResult?.envato_result?.status === 'PASSED' || processResult?.image_result?.status === 'PASSED' || processResult?.destination?.featured_media_id) return 'completed'
       if (processResult?.envato_result?.status === 'FAILED' || processResult?.image_result?.status === 'FAILED') return 'failed'
+      if (processResult?.envato_result?.status === 'NOT_VERIFIABLE' || persisted.featured_image === 'not_verifiable') return 'not_verifiable'
       return 'pending'
     }
     if (stepKey === 'wp_draft') {
       if (resuming) return 'processing'
-      if (processResult?.draft_result?.status === 'success' && processResult.draft_result.data?.post_id) return 'completed'
-      if (processResult?.draft_result) return 'failed'
+      if (persisted.wp_draft === 'completed') return 'completed'
+      if (persisted.wp_draft === 'failed') return 'failed'
+      if (processResult?.draft_result?.status === 'success' && (processResult.draft_result.data?.post_id || processResult.draft_result.data?.id)) return 'completed'
+      if (processResult?.draft_result?.status === 'error' || processResult?.draft_result?.status === 'failed') return 'failed'
       return 'pending'
     }
     if (stepKey === 'qa') {
-      if (processResult?.qa_result?.status === 'PASSED' || processResult?.qa_checklist) return 'completed'
-      if (processResult?.qa_result) return 'failed'
+      const qaStatus = String(processResult?.qa_result?.status || persisted.qa_verification || '').toUpperCase()
+      if (qaStatus === 'PASSED' || qaStatus === 'PASS' || qaStatus === 'COMPLETED' || processResult?.qa_checklist) return 'completed'
+      if (qaStatus === 'FAILED' || qaStatus === 'FAIL') return 'failed'
+      if (qaStatus === 'WARNING') return 'warning'
+      if (qaStatus === 'NOT_VERIFIABLE') return 'not_verifiable'
       return 'pending'
     }
     return 'pending'
@@ -1113,6 +1262,8 @@ export default function Dashboard() {
     if (status === 'processing') return <span className="text-xs bg-indigo-100 text-indigo-700 px-2.5 py-0.5 rounded-full font-semibold ring-1 ring-indigo-200 animate-pulse">Running</span>
     if (status === 'paused') return <span className="text-xs bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-bold ring-1 ring-amber-300 animate-pulse">Paused at Gate</span>
     if (status === 'duplicate') return <span className="text-xs bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-semibold ring-1 ring-amber-300">Duplicate Found</span>
+    if (status === 'warning') return <span className="text-xs bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full font-semibold ring-1 ring-amber-300">Warning</span>
+    if (status === 'not_verifiable') return <span className="text-xs bg-slate-100 text-slate-600 px-2.5 py-0.5 rounded-full font-semibold ring-1 ring-slate-300">Not Verifiable</span>
     if (status === 'failed') return <span className="text-xs bg-red-100 text-red-700 px-2.5 py-0.5 rounded-full font-semibold ring-1 ring-red-200">Failed</span>
     return <span className="text-xs bg-slate-100 text-slate-500 px-2.5 py-0.5 rounded-full font-medium ring-1 ring-slate-200">Pending</span>
   }
@@ -1190,9 +1341,16 @@ export default function Dashboard() {
               <div className="flex items-center gap-3">
                 <span className="text-lg">⚡</span>
                 <div>
-                  <h2 className="text-sm font-bold tracking-wide">Live Workflow Execution</h2>
-                  <p className="text-[11px] text-slate-300 truncate max-w-[400px]">
-                    {selectedAttachment?.filename || 'Processing article…'}
+                  <h2 className="text-sm font-bold tracking-wide">
+                    Live Workflow Execution
+                    {(pausedSession?.message_id || selectedMessage?.id) && (
+                      <span className="ml-2 text-[10px] font-mono bg-indigo-500/30 border border-indigo-400/40 text-indigo-100 px-2 py-0.5 rounded">
+                        Message ID: {pausedSession?.message_id || selectedMessage?.id}
+                      </span>
+                    )}
+                  </h2>
+                  <p className="text-[11px] text-slate-300 truncate max-w-[460px]">
+                    {selectedMessage?.subject ? `${selectedMessage.subject} · ` : ''}{selectedAttachment?.filename || 'Processing article…'}
                   </p>
                 </div>
               </div>
@@ -1252,6 +1410,10 @@ export default function Dashboard() {
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 border border-emerald-200">✓ Done</span>
                         ) : effectiveStatus === 'processing' ? (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200 animate-pulse">Running…</span>
+                        ) : effectiveStatus === 'warning' ? (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">Warning</span>
+                        ) : effectiveStatus === 'not_verifiable' ? (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-300">Not Verifiable</span>
                         ) : effectiveStatus === 'failed' ? (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-600 border border-red-200">Failed</span>
                         ) : (
@@ -1293,23 +1455,29 @@ export default function Dashboard() {
                 </div>
                 <div className="p-4 flex-1 overflow-y-auto space-y-4">
                   {awaitingWpLogin && (
-                    <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200 flex flex-col gap-3">
+                    <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 flex flex-col gap-3">
                       <div className="flex items-center justify-between gap-4">
-                        <span>Please log in to HomeBusinessMag WordPress in your Chrome tab to continue.</span>
+                        <span>
+                          {processResult?.status === 'awaiting_wp_draft'
+                            ? (wpActiveTokenReused
+                              ? 'Draft payload is ready — your active Continue HBM Workflow bookmarklet in Chrome is connected and will upload the featured image and save the draft automatically. (Click Generate New Code only if you closed that tab or the bookmarklet stopped.)'
+                              : 'Draft payload is ready with your approved image and a fresh One-Time Code has been generated. Copy the One-Time Code below and rerun the updated Continue HBM Workflow bookmarklet in your logged-in HomeBusinessMag Chrome tab if the previous one timed out.')
+                            : 'Please log in to HomeBusinessMag WordPress in your Chrome tab to continue.'}
+                        </span>
                         <button
                           type="button"
                           onClick={handleCancelWpLogin}
-                          className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-xs font-medium text-amber-100 shrink-0"
+                          className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-white shrink-0"
                         >
                           Cancel
                         </button>
                       </div>
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-amber-100/90">
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-amber-800">
                         <a
                           href="https://homebusinessmag.com/wp-login.php"
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="underline hover:text-white"
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 border border-indigo-700 font-semibold text-white shadow-xs transition-colors"
                         >
                           Open HomeBusinessMag Login
                         </a>
@@ -1317,7 +1485,7 @@ export default function Dashboard() {
                         <button
                           type="button"
                           onClick={() => navigator.clipboard.writeText(getHbmBookmarkletUrl(API_BASE))}
-                          className="px-2.5 py-1 rounded bg-amber-400/20 border border-amber-300/40 font-medium text-amber-100 hover:bg-amber-400/30"
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 border border-slate-900 font-semibold text-white shadow-xs transition-colors disabled:bg-slate-400 disabled:border-slate-400 disabled:text-white/80 disabled:cursor-not-allowed"
                           title="Copy bookmarklet URL and paste into a new Chrome bookmark"
                         >
                           Copy Bookmarklet URL
@@ -1326,9 +1494,18 @@ export default function Dashboard() {
                           <button
                             type="button"
                             onClick={() => navigator.clipboard.writeText(wpHandoffCode)}
-                            className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 border border-white/20 text-amber-100"
+                            className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 border border-amber-800 font-semibold text-white shadow-xs transition-colors disabled:bg-amber-400 disabled:border-amber-400 disabled:text-white/80 disabled:cursor-not-allowed"
                           >
                             Copy One-Time Code
+                          </button>
+                        )}
+                        {processResult?.status === 'awaiting_wp_draft' && wpActiveTokenReused && (
+                          <button
+                            type="button"
+                            onClick={handleGenerateFreshWpCode}
+                            className="px-3 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-700 border border-slate-700 font-semibold text-white shadow-xs transition-colors"
+                          >
+                            Generate New Code
                           </button>
                         )}
                       </div>
@@ -1573,77 +1750,32 @@ export default function Dashboard() {
                   </div>
 
                   {/* SEO fields once available */}
-                  {(pausedSession?.ai_result || processResult?.ai_result) && (() => {
-                    const seo = pausedSession?.ai_result || processResult?.ai_result
-                    const metaLen = (seo?.meta_description || '').length
-                    const metaOk = metaLen >= 140 && metaLen <= 155
-                    return (
-                      <div className="space-y-2">
-                        <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-2.5 space-y-0.5">
-                          <p className="text-[10px] font-bold text-indigo-800 uppercase">Focus Keyphrase</p>
-                          <p className="font-mono font-bold text-indigo-700">{seo?.focus_keyphrase || '—'}</p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] font-bold text-slate-400 uppercase">SEO Title</p>
-                          <p className="text-slate-700 font-medium mt-0.5">{seo?.seo_title || '—'}</p>
-                        </div>
-                        <div>
-                          <div className="flex items-center justify-between">
-                            <p className="text-[10px] font-bold text-slate-400 uppercase">Meta Description</p>
-                            <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${metaOk ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-red-100 text-red-600 border-red-200'}`}>
-                              {metaLen} chars {metaOk ? '✓ 140-155' : '✗ out of range'}
-                            </span>
-                          </div>
-                          <p className="text-slate-600 mt-0.5 leading-relaxed">{seo?.meta_description || '—'}</p>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <p className="text-[10px] font-bold text-slate-400 uppercase">Category</p>
-                            <p className="text-slate-700 font-medium mt-0.5">{(pausedSession || processResult)?.article?.filename ? (pausedSession?.category_info?.primary || processResult?.destination?.primary_category || '—') : '—'}</p>
-                          </div>
-                          <div>
-                            <p className="text-[10px] font-bold text-slate-400 uppercase">Slug</p>
-                            <p className="text-slate-600 font-mono text-[10px] mt-0.5 break-all">{seo?.slug || '—'}</p>
-                          </div>
-                        </div>
-                        {processResult?.destination?.post_id && (
-                          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
-                            <p className="text-[10px] font-bold text-emerald-800 uppercase">WordPress Post</p>
-                            <p className="text-emerald-700 font-bold mt-0.5">#{processResult.destination.post_id}</p>
-                            {processResult.destination?.edit_url && (
-                              <a href={processResult.destination.edit_url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-emerald-600 hover:underline font-medium">
-                                Open Editor ↗
-                              </a>
-                            )}
-                          </div>
-                        )}
-                        {/* QA summary */}
-                        {processResult?.qa_checklist && (
-                          <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-1.5 max-h-48 overflow-y-auto">
-                            <p className="text-[10px] font-bold text-slate-600 uppercase">28-Point QA Checklist</p>
-                            {Object.entries(processResult.qa_checklist).map(([sectionKey, items]) => (
-                              <div key={sectionKey}>
-                                <p className="text-[9px] font-bold uppercase tracking-wider text-slate-500 mt-1">{sectionKey.replace(/_/g, ' ')}</p>
-                                {typeof items === 'object' && items !== null && Object.entries(items).map(([k, val]) => {
-                                  const status = typeof val === 'object' ? val.status : (val ? 'PASS' : 'FAIL')
-                                  const label = typeof val === 'object' ? val.label : k.replace(/_/g, ' ')
-                                  return (
-                                    <div key={k} className="flex items-center justify-between py-0.5">
-                                      <span className="text-slate-600 text-[10px] truncate mr-2">{label}</span>
-                                      <QABadge status={status} />
-                                    </div>
-                                  )
-                                })}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })()}
-
-                  {!pausedSession?.ai_result && !processResult?.ai_result && (
+                  {(pausedSession?.ai_result || processResult?.ai_result) ? (
+                    <SeoQualityPanel processResult={processResult} pausedSession={pausedSession} />
+                  ) : (
                     <p className="text-slate-400 text-[11px] italic text-center pt-8">SEO data will appear once processing completes.</p>
+                  )}
+
+                  {/* QA summary */}
+                  {processResult?.qa_checklist && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-1.5 max-h-48 overflow-y-auto">
+                      <p className="text-[10px] font-bold text-slate-600 uppercase">28-Point QA Checklist</p>
+                      {Object.entries(processResult.qa_checklist).map(([sectionKey, items]) => (
+                        <div key={sectionKey}>
+                          <p className="text-[9px] font-bold uppercase tracking-wider text-slate-500 mt-1">{sectionKey.replace(/_/g, ' ')}</p>
+                          {typeof items === 'object' && items !== null && Object.entries(items).map(([k, val]) => {
+                            const status = typeof val === 'object' ? val.status : (val ? 'PASS' : 'FAIL')
+                            const label = typeof val === 'object' ? val.label : k.replace(/_/g, ' ')
+                            return (
+                              <div key={k} className="flex items-center justify-between py-0.5">
+                                <span className="text-slate-600 text-[10px] truncate mr-2">{label}</span>
+                                <QABadge status={status} />
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               </div>
@@ -1688,6 +1820,8 @@ export default function Dashboard() {
                         className="w-full text-xs font-medium border-slate-300 rounded-lg p-2.5 bg-white shadow-xs focus:ring-indigo-500 focus:border-indigo-500"
                         value={selectedSiteId}
                         onChange={e => {
+                          userSelectedSiteRef.current = true
+                          restoredHbmJobRef.current = false
                           setSelectedSiteId(e.target.value)
                           setSelectedAuthorId('')
                           setSiteTestResult(null)
@@ -1910,13 +2044,16 @@ export default function Dashboard() {
                                 ))}
                               </select>
                               {selectedMessage && (
-                                <div className="flex items-center justify-between px-3 py-1.5 bg-indigo-50/70 border border-indigo-100 rounded-lg text-xs text-indigo-900">
-                                  <span className="flex items-center gap-1.5">
-                                    <span className="text-indigo-600 font-bold">✓</span>
-                                    <span>Selected: <strong>{messages.findIndex(m => String(m.id) === String(selectedMessage.id)) + 1} of {messages.length} articles</strong></span>
+                                <div className="flex items-center justify-between px-3 py-1.5 bg-indigo-50/70 border border-indigo-100 rounded-lg text-xs text-indigo-900 gap-2">
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-indigo-600 font-bold shrink-0">✓</span>
+                                    <span className="truncate">
+                                      Selected: <strong>{messages.findIndex(m => String(m.id) === String(selectedMessage.id)) + 1} of {messages.length} articles</strong>
+                                      <span className="ml-1.5 font-mono text-[10px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded">ID: {selectedMessage.id}</span>
+                                    </span>
                                   </span>
                                   {selectedDate && (
-                                    <span className="text-[11px] text-indigo-700 bg-white px-2 py-0.5 rounded border border-indigo-200 font-medium">
+                                    <span className="text-[11px] text-indigo-700 bg-white px-2 py-0.5 rounded border border-indigo-200 font-medium shrink-0">
                                       Date Filter: {selectedDate}
                                     </span>
                                   )}
@@ -1929,9 +2066,12 @@ export default function Dashboard() {
                         {/* Client Instructions */}
                         {selectedMessage && (
                           <div className="space-y-1.5">
-                            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                              Client Instructions
-                            </label>
+                            <div className="flex items-center justify-between">
+                              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                                Client Instructions
+                              </label>
+                              <span className="text-[10px] font-mono text-slate-500">Message #{selectedMessage.id}</span>
+                            </div>
                             {detailLoading ? <Spinner label="Loading instructions..." /> : (
                               <div className="text-xs text-slate-700 bg-slate-50 rounded-lg p-3 max-h-36 overflow-y-auto border border-slate-200 prose prose-xs">
                                 {msgDetail?.content ? (
@@ -1996,10 +2136,10 @@ export default function Dashboard() {
                 <div className="pt-2">
                   <button
                     onClick={handleProcess}
-                    disabled={!selectedSiteId || !connected || !selectedAttachment || processing}
+                    disabled={!selectedSiteId || !connected || !selectedAttachment || detailLoading || processing}
                     className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:text-slate-500 text-white text-sm font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2"
                   >
-                    {processing ? <><Spinner label="" /> Processing Workflow...</> : 'Process Workflow'}
+                    {detailLoading ? <><Spinner label="" /> Loading Article Details...</> : (processing ? <><Spinner label="" /> Processing Workflow...</> : 'Process Workflow')}
                   </button>
                   {!selectedSiteId && (
                     <p className="text-[11px] text-amber-700 text-center mt-1.5 font-medium">
@@ -2327,7 +2467,6 @@ export default function Dashboard() {
                   {/* Draft Details */}
                   {processResult?.status === 'completed' ? (
                     <div className="space-y-3.5 text-xs">
-
                       {/* Proposed Title */}
                       <div>
                         <span className="text-[10px] font-bold text-slate-400 uppercase block">Draft Title</span>
@@ -2336,89 +2475,7 @@ export default function Dashboard() {
                         </span>
                       </div>
 
-                      {/* Focus Keyphrase — PROMINENT */}
-                      <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3 space-y-1">
-                        <div className="flex justify-between items-center">
-                          <span className="text-[10px] font-bold text-indigo-900 uppercase">Focus Keyphrase (SEO)</span>
-                          <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-100 px-1.5 py-0.2 rounded">
-                            ≤ 4 words verified
-                          </span>
-                        </div>
-                        <span className="font-mono font-bold text-indigo-800 text-sm block">
-                          {processResult.destination?.focus_keyphrase || processResult.ai_result?.focus_keyphrase || '—'}
-                        </span>
-                      </div>
-
-                      {/* Categories */}
-                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
-                        <div>
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Primary Category</span>
-                          <span className="font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded text-xs inline-block mt-1">
-                            {processResult.destination?.primary_category || 'Uncategorized'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">All Categories</span>
-                          <span className="text-slate-700 font-medium block mt-1">
-                            {(processResult.destination?.all_categories || ['Uncategorized']).join(', ')}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Author & Draft Status */}
-                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
-                        <div>
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Assigned Author</span>
-                          <span className="font-semibold text-slate-800 block mt-1">
-                            👤 {processResult.destination?.author || 'Home Office Editor'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Post Status</span>
-                          <span className="font-bold uppercase text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded text-[11px] inline-block mt-1">
-                            {processResult.destination?.status || 'draft'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* WordPress IDs */}
-                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
-                        <div>
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">WordPress Post ID</span>
-                          <span className="font-mono text-slate-800 font-semibold block mt-1">
-                            #{processResult.destination?.post_id || '—'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[10px] font-bold text-slate-400 uppercase block">Featured Media ID</span>
-                          <span className="font-mono text-slate-800 font-semibold block mt-1">
-                            🖼️ #{processResult.destination?.featured_media_id || '—'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Image Details */}
-                      <div className="pt-1 border-t border-slate-100 space-y-1">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Image Dimensions & Source</span>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-slate-700 truncate">
-                            {processResult.destination?.image_source || 'DOCX / Pexels'}
-                          </span>
-                          <span className="text-emerald-700 font-semibold bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 shrink-0 text-[11px]">
-                            {processResult.destination?.image_dimensions || '1000 × 667 px'}
-                          </span>
-                        </div>
-                        {processResult.destination?.image_source_url && (
-                          <a
-                            href={processResult.destination.image_source_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-xs text-indigo-600 hover:underline block truncate"
-                          >
-                            Source Link: {processResult.destination.image_source_url} ↗
-                          </a>
-                        )}
-                      </div>
+                      <SeoQualityPanel processResult={processResult} pausedSession={pausedSession} compact={true} />
 
                       {/* Open WordPress Draft Button */}
                       <div className="pt-3 border-t border-slate-100 space-y-2">
@@ -2447,7 +2504,6 @@ export default function Dashboard() {
                           </>
                         ) : <span>—</span>}
                       </div>
-
                     </div>
                   ) : (
                     <div className="text-center py-10 text-slate-400 text-xs italic">
@@ -2499,6 +2555,8 @@ export default function Dashboard() {
                         className="w-full text-xs font-medium border border-slate-300 rounded-lg p-2.5 bg-white shadow-xs focus:ring-emerald-500 focus:border-emerald-500"
                         value={selectedSiteId}
                         onChange={e => {
+                          userSelectedSiteRef.current = true
+                          restoredHbmJobRef.current = false
                           setSelectedSiteId(e.target.value)
                           setSiteTestResult(null)
                         }}
@@ -2571,65 +2629,183 @@ export default function Dashboard() {
                         Retry Loading Drafts
                       </button>
                     </div>
-                  ) : qaDrafts.length === 0 ? (
-                    <div className="p-3 bg-slate-100 border border-slate-200 rounded-lg text-xs text-slate-600 text-center italic">
-                      No draft posts found on {activeSelectedSite?.name || 'selected site'}.
-                    </div>
                   ) : (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs text-slate-600">
-                        <span>Found <strong className="text-slate-800">{qaDrafts.length}</strong> existing drafts:</span>
-                        {selectedQaDraft && (
-                          <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded border border-emerald-200">
-                            Post #{selectedQaDraft.id}
-                          </span>
-                        )}
-                      </div>
-
-                      <select
-                        className="w-full text-xs font-medium border border-slate-300 rounded-lg p-2.5 bg-white shadow-xs focus:ring-emerald-500 focus:border-emerald-500"
-                        value={selectedQaDraft?.id || ''}
-                        onChange={e => {
-                          const found = qaDrafts.find(d => String(d.id) === e.target.value)
-                          setSelectedQaDraft(found || null)
-                          setQaAuditResult(null)
-                          setQaAuditError(null)
-                        }}
-                      >
-                        {qaDrafts.map((d, idx) => (
-                          <option key={d.id} value={d.id}>
-                            {idx + 1}. [#{d.id}] {d.title} ({formatDate(d.modified || d.date)})
-                          </option>
-                        ))}
-                      </select>
-
-                      {selectedQaDraft && (
-                        <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2 shadow-2xs">
-                          <div className="flex justify-between items-start gap-2">
+                    <div className="space-y-2.5">
+                      {hbmQaModeRequired && (
+                        <div className="p-3 bg-teal-50 border border-teal-300 rounded-lg text-xs text-teal-950 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
                             <div>
-                              <h4 className="text-xs font-bold text-slate-800 leading-snug">{selectedQaDraft.title}</h4>
-                              <p className="text-[11px] text-slate-500 mt-0.5">
-                                Post ID: <strong className="text-slate-700">#{selectedQaDraft.id}</strong> • Slug: <span className="font-mono text-slate-600">{selectedQaDraft.slug || '—'}</span>
+                              <p className="font-bold text-teal-900">Read-Only HBM Browser QA Mode</p>
+                              <p className="text-[11px] text-teal-800 mt-0.5">
+                                HomeBusinessMag requires your logged-in Chrome session to read existing drafts (0 WordPress writes, GET requests only). Save the <strong>Bookmarklet URL</strong> in Chrome once, then copy the <strong>One-Time QA Code</strong> (`session_id|hbmqa_...`) when prompted.
                               </p>
                             </div>
-                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
-                              {selectedQaDraft.status}
-                            </span>
                           </div>
-
-                          <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px]">
-                            <span className="text-slate-500">Modified: {formatDate(selectedQaDraft.modified || selectedQaDraft.date)}</span>
-                            {activeSelectedSite && (
-                              <a
-                                href={`${activeSelectedSite.url.replace(/\/$/, '')}/wp-admin/post.php?post=${selectedQaDraft.id}&action=edit`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-emerald-700 hover:text-emerald-900 font-semibold hover:underline flex items-center gap-1"
+                          <div className="flex flex-wrap items-center gap-2">
+                            <a
+                              href="https://homebusinessmag.com/wp-admin/edit.php?post_status=draft&post_type=post"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-2.5 py-1 rounded bg-teal-700 hover:bg-teal-800 text-white font-semibold text-[11px]"
+                            >
+                              Open HBM Drafts in Chrome ↗
+                            </a>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const bookmarkletUrl = getHbmQaReadOnlyBookmarkletUrl(API_BASE)
+                                const ok = await copyTextSafely(bookmarkletUrl)
+                                if (ok) {
+                                  setQaManualCopyFallback(null)
+                                  setCopiedQaBookmarklet(true)
+                                  setTimeout(() => setCopiedQaBookmarklet(false), 2000)
+                                } else {
+                                  setCopiedQaBookmarklet(false)
+                                  setQaManualCopyFallback({
+                                    type: 'bookmarklet',
+                                    label: 'Manual Copy: Read-Only QA Bookmarklet URL',
+                                    hint: 'Clipboard access failed. Select all and copy (Ctrl+C) this Bookmarklet URL into your Chrome bookmark:',
+                                    value: bookmarkletUrl,
+                                  })
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded bg-white border border-teal-300 text-teal-900 hover:bg-teal-100 font-semibold text-[11px]"
+                            >
+                              {copiedQaBookmarklet ? '✓ QA Bookmarklet Copied' : 'Copy Read-Only QA Bookmarklet'}
+                            </button>
+                            {hbmQaSession?.handoff_code && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const baseCode = String(hbmQaSession.handoff_code || '').trim()
+                                  if (!baseCode || !baseCode.includes('|')) return
+                                  const needsTarget = selectedQaDraft && !(hbmQaSession.snapshot_post_ids || []).includes(selectedQaDraft.id)
+                                  const codeToCopy = needsTarget
+                                    ? `${baseCode}|${selectedQaDraft.id}`
+                                    : baseCode
+                                  const ok = await copyTextSafely(codeToCopy)
+                                  if (ok) {
+                                    setQaManualCopyFallback(null)
+                                    setCopiedQaCode(true)
+                                    setTimeout(() => setCopiedQaCode(false), 2000)
+                                  } else {
+                                    setCopiedQaCode(false)
+                                    setQaManualCopyFallback({
+                                      type: 'qa_code',
+                                      label: 'Manual Copy: One-Time QA Code',
+                                      hint: 'Clipboard access failed. Select all and copy (Ctrl+C) this One-Time QA Code (`session_id|hbmqa_...`) and paste it into the bookmarklet prompt:',
+                                      value: codeToCopy,
+                                    })
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded bg-white border border-teal-300 text-teal-900 hover:bg-teal-100 font-semibold text-[11px]"
                               >
-                                View in WP Admin ↗
-                              </a>
+                                {copiedQaCode
+                                  ? '✓ One-Time QA Code Copied'
+                                  : (selectedQaDraft && !(hbmQaSession.snapshot_post_ids || []).includes(selectedQaDraft.id)
+                                    ? `Copy QA Code for #${selectedQaDraft.id}`
+                                    : 'Copy One-Time QA Code')}
+                              </button>
                             )}
                           </div>
+                          {qaManualCopyFallback && (
+                            <div className="p-2.5 bg-white border border-amber-300 rounded-lg space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-[11px] text-amber-900">{qaManualCopyFallback.label}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setQaManualCopyFallback(null)}
+                                  className="text-[11px] text-slate-500 hover:text-slate-800 font-semibold"
+                                >
+                                  Dismiss
+                                </button>
+                              </div>
+                              <p className="text-[11px] text-amber-800">{qaManualCopyFallback.hint}</p>
+                              <input
+                                type="text"
+                                readOnly
+                                value={qaManualCopyFallback.value}
+                                onFocus={e => e.target.select()}
+                                onClick={e => e.target.select()}
+                                className="w-full text-[11px] font-mono bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 select-all"
+                              />
+                            </div>
+                          )}
+                          {selectedQaDraft && (
+                            <p className="text-[11px] font-medium">
+                              {(hbmQaSession?.snapshot_post_ids || []).includes(selectedQaDraft.id) ? (
+                                <span className="text-emerald-800">✓ Read-only snapshot ready for Post #{selectedQaDraft.id} (0 WordPress writes).</span>
+                              ) : (
+                                <span className="text-amber-800">Run the Read-Only QA Bookmarklet in Chrome with the code for Post #{selectedQaDraft.id} to audit this draft.</span>
+                              )}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {qaDrafts.length === 0 ? (
+                        <div className="p-3 bg-slate-100 border border-slate-200 rounded-lg text-xs text-slate-600 text-center italic">
+                          {hbmQaModeRequired
+                            ? 'Waiting for read-only HBM draft list from Chrome bookmarklet…'
+                            : `No draft posts found on ${activeSelectedSite?.name || 'selected site'}.`}
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs text-slate-600">
+                            <span>Found <strong className="text-slate-800">{qaDrafts.length}</strong> existing drafts:</span>
+                            {selectedQaDraft && (
+                              <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded border border-emerald-200">
+                                Post #{selectedQaDraft.id}
+                              </span>
+                            )}
+                          </div>
+
+                          <select
+                            className="w-full text-xs font-medium border border-slate-300 rounded-lg p-2.5 bg-white shadow-xs focus:ring-emerald-500 focus:border-emerald-500"
+                            value={selectedQaDraft?.id || ''}
+                            onChange={e => {
+                              const found = qaDrafts.find(d => String(d.id) === e.target.value)
+                              setSelectedQaDraft(found || null)
+                              setQaAuditResult(null)
+                              setQaAuditError(null)
+                            }}
+                          >
+                            {qaDrafts.map((d, idx) => (
+                              <option key={d.id} value={d.id}>
+                                {idx + 1}. [#{d.id}] {d.title} ({formatDate(d.modified || d.date)})
+                              </option>
+                            ))}
+                          </select>
+
+                          {selectedQaDraft && (
+                            <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2 shadow-2xs">
+                              <div className="flex justify-between items-start gap-2">
+                                <div>
+                                  <h4 className="text-xs font-bold text-slate-800 leading-snug">{selectedQaDraft.title}</h4>
+                                  <p className="text-[11px] text-slate-500 mt-0.5">
+                                    Post ID: <strong className="text-slate-700">#{selectedQaDraft.id}</strong> • Slug: <span className="font-mono text-slate-600">{selectedQaDraft.slug || '—'}</span>
+                                  </p>
+                                </div>
+                                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                                  {selectedQaDraft.status}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px]">
+                                <span className="text-slate-500">Modified: {formatDate(selectedQaDraft.modified || selectedQaDraft.date)}</span>
+                                {activeSelectedSite && (
+                                  <a
+                                    href={`${activeSelectedSite.url.replace(/\/$/, '')}/wp-admin/post.php?post=${selectedQaDraft.id}&action=edit`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-emerald-700 hover:text-emerald-900 font-semibold hover:underline flex items-center gap-1"
+                                  >
+                                    View in WP Admin ↗
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2852,7 +3028,7 @@ export default function Dashboard() {
                       <button
                         type="button"
                         onClick={handleRunQaAudit}
-                        disabled={qaAuditLoading || !selectedQaDraft}
+                        disabled={qaAuditLoading || !selectedQaDraft || (hbmQaModeRequired && !(hbmQaSession?.snapshot_post_ids || []).includes(selectedQaDraft.id))}
                         className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold rounded-lg text-xs shadow-sm hover:shadow transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                       >
                         {qaAuditLoading ? (

@@ -346,6 +346,39 @@ class TestHeadingQAChecks(unittest.TestCase):
             "How Canadian SMBs Can Reduce Hiring Risk",
         )
 
+    def test_bold_all_word_title_case_headings_pass_qa(self):
+        """Bold H2/H3 headings with every word capitalized must PASS heading QA checks."""
+        raw_html = (
+            "<h2>how ai answering services work for teams</h2>\n"
+            "<p>This paragraph stays in normal sentence case without bold styling.</p>\n"
+            "<h3>what to look for in a provider</h3>\n"
+            "<p>Another normal paragraph.</p>\n"
+        )
+        formatted, _ = seo_optimizer.format_blog_headings(raw_html)
+        self.assertIn("<h2><strong>How AI Answering Services Work For Teams</strong></h2>", formatted)
+        self.assertIn("<h3><strong>What To Look For In A Provider</strong></h3>", formatted)
+        self.assertIn("<p>This paragraph stays in normal sentence case without bold styling.</p>", formatted)
+
+        qa = article_processor._build_qa_checklist(
+            article_title="Best 24/7 AI Answering Services",
+            article_content=formatted,
+            docx_hyperlinks=[],
+            category_info={"primary": "Tele-Marketing"},
+            author_name="Shayla Hirsch",
+            seo_fields=self.mock_seo,
+            image_result=self.dummy_img_res,
+            image_meta=self.dummy_img_meta,
+            draft_res={"title": "Best 24/7 AI Answering Services"},
+            yoast_res=self.dummy_yoast_res,
+            duplicate_res=self.dummy_dup_res,
+            source_html=raw_html,
+        )
+        ci = qa["content_integrity"]
+        self.assertEqual(ci["headings_preserved"]["status"], "PASS")
+        self.assertEqual(ci["title_case_headings"]["status"], "PASS")
+        self.assertEqual(ci["heading_hierarchy"]["status"], "PASS")
+        self.assertEqual(ci["headings_are_bold"]["status"], "PASS")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -171,7 +171,10 @@ def parse_category(text: str, html: str = "") -> dict:
                 if ":" in raw and not re.search(r'https?://', raw):
                     raw = raw.split(":")[-1].strip()
 
-                parts = re.split(r"[,&+]|\band\b", raw, flags=re.IGNORECASE)
+                # Split only on explicit list delimiters (comma/semicolon).
+                # Do NOT split on "and" / "&" / "+" because real WP category names
+                # contain them (e.g. "Lending and Loans", "Sales & Marketing").
+                parts = re.split(r"[,;]", raw)
                 for p in parts:
                     cat_name = p.strip().strip("\"'").rstrip(".").strip()
                     if not cat_name or _is_category_boilerplate(cat_name):
@@ -187,8 +190,18 @@ def parse_category(text: str, html: str = "") -> dict:
                             result["all"].append(cat_name)
                 break  # only match first pattern per line
 
-    # Check if "Featured" is mentioned anywhere in instructions
-    if re.search(r"\bfeatured\b", (text or "") + " " + (html or ""), re.IGNORECASE):
+    # Check if "Featured" is explicitly requested as a category directive (NOT prose like "featured image")
+    explicit_featured_line = any(
+        re.search(
+            r"^\s*(?:place\s+in\s+(?:the\s+)?|also\s+(?:add|place|put)\s+in\s+|include\s+in\s+)?featured\s+category\b"
+            r"|^\s*(?:also\s+)?select\s+(?:the\s+)?featured\s+category\b"
+            r"|^\s*featured\s*[:\-]\s*(?:yes|true|checked|selected)\b",
+            ln.strip(),
+            re.IGNORECASE,
+        )
+        for ln in lines
+    )
+    if explicit_featured_line:
         result["featured"] = True
         if "Featured" not in result["all"]:
             result["all"].append("Featured")
@@ -200,40 +213,189 @@ def parse_category(text: str, html: str = "") -> dict:
 # Author parsing
 # ---------------------------------------------------------------------------
 
-def parse_author(text: str, html: str = "") -> Optional[str]:
-    """
-    Extract author requirement from instruction text or HTML.
+_GENERATIONAL_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v"})
+_AUTHOR_BOILERPLATE = (
+    "none", "n/a", "tbd", "to be determined", "already uploaded",
+    "link to author profile", "if no author", "homebusinessmag.com",
+)
 
-    Handles patterns like:
-      - "AUTHOR: Home Office Editor"
-      - "Author: John Smith"
-      - "Written by Jane Doe"
-      - "Set author to John Smith"
-      - "Assign to: Mary Johnson"
-      - "Byline: Alex Taylor"
+
+def split_author_and_designation(raw_value: str) -> tuple[Optional[str], Optional[str]]:
+    """
+    Separate a WordPress author display/login name from an editorial designation.
+    Example: 'Richard Henderson, Publisher, HBM' -> ('Richard Henderson', 'Publisher, HBM').
+    """
+    if not raw_value:
+        return None, None
+    cleaned = raw_value.strip().strip("\"'").strip()
+    if not cleaned or "<" in cleaned or re.search(r"https?://", cleaned, re.IGNORECASE):
+        return None, None
+    lower = cleaned.lower().rstrip(".")
+    if any(lower == bp or lower.startswith(bp + ":") or bp in lower for bp in _AUTHOR_BOILERPLATE):
+        return None, None
+
+    designation: Optional[str] = None
+    name_part = cleaned
+
+    if "," in cleaned:
+        left, right = cleaned.split(",", 1)
+        left_clean = left.strip().strip("\"'").rstrip(".").strip()
+        right_clean = right.strip().strip("\"'").strip()
+        if right_clean and right_clean.lower().rstrip(".") not in _GENERATIONAL_SUFFIXES and left_clean:
+            name_part = left_clean
+            designation = right_clean
+    elif "(" in cleaned and cleaned.endswith(")"):
+        m_paren = re.match(r"^(.+?)\s*\(([^)]+)\)\s*$", cleaned)
+        if m_paren:
+            left_clean = m_paren.group(1).strip()
+            right_clean = m_paren.group(2).strip()
+            if left_clean and right_clean:
+                name_part = left_clean
+                designation = right_clean
+
+    name_part = name_part.rstrip(".").strip() if name_part.count(".") <= 1 and not name_part.lower().endswith(("jr.", "sr.")) else name_part.strip()
+    if not (2 <= len(name_part) <= 60) or _is_category_boilerplate(name_part):
+        return None, None
+    return name_part, designation
+
+
+def parse_author_details(text: str, html: str = "") -> dict:
+    """
+    Extract author exclusively from explicit Basecamp AUTHOR: lines and separate
+    the WordPress author name from any comma/parenthetical designation.
+    Never invents or substitutes a default author.
     """
     lines = _split_html_into_lines(html) if html else text.split("\n")
     if not lines:
         lines = [text]
 
-    patterns = [
-        r"^\s*AUTHOR\s*[:\-]\s*(.+)$",
-        r"^\s*Written\s+by\s*[:\-]?\s*(.+)$",
-        r"^\s*Assign(?:ed)?\s+(?:to)?\s*[:\-]\s*(.+)$",
-        r"^\s*Byline\s*[:\-]\s*(.+)$",
-        r"^\s*Author\s*Name\s*[:\-]\s*(.+)$",
-        r"\bauthor\s*[:\-]\s*(.+)",
-    ]
+    explicit_patterns = (
+        r"^\s*AUTHOR(?:\s+NAME)?\s*[:\-]\s*(.+)$",
+    )
 
     for line in lines:
-        for pattern in patterns:
-            match = re.search(pattern, line, re.IGNORECASE)
+        stripped = line.strip()
+        for pattern in explicit_patterns:
+            match = re.match(pattern, stripped, re.IGNORECASE)
             if match:
-                name = match.group(1).strip().strip("\"'").rstrip(".").strip()
-                if 2 <= len(name) <= 60 and "<" not in name and not _is_category_boilerplate(name):
-                    return name
+                raw = match.group(1).strip()
+                name, designation = split_author_and_designation(raw)
+                if name:
+                    return {
+                        "author_name": name,
+                        "author_designation": designation,
+                        "raw_author": raw,
+                    }
 
-    return None
+    return {
+        "author_name": None,
+        "author_designation": None,
+        "raw_author": None,
+    }
+
+
+def parse_author(text: str, html: str = "") -> Optional[str]:
+    """
+    Extract WordPress author name exclusively from explicit AUTHOR: line,
+    excluding any role/designation suffix (e.g. 'Publisher, HBM').
+    """
+    return parse_author_details(text, html).get("author_name")
+
+
+
+
+# ---------------------------------------------------------------------------
+# Expert / Attribution parsing (distinct from WordPress author account)
+# ---------------------------------------------------------------------------
+
+def parse_expert(text: str, html: str = "") -> dict:
+    """
+    Extract expert name, credentials, and author-box request separately
+    from the WordPress author account. Never invents names or credentials.
+    """
+    result = {
+        "expert_name": None,
+        "expert_credentials": None,
+        "author_box_requested": False,
+    }
+    if not text and not html:
+        return result
+
+    lines = _split_html_into_lines(html) if html else text.split("\n")
+    if not lines:
+        lines = [text]
+
+    name_patterns = (
+        r"^\s*Expert(?:\s+Name)?\s*[:\-]\s*(.+)$",
+        r"^\s*Featured\s+Expert\s*[:\-]\s*(.+)$",
+        r"^\s*Contributor\s*[:\-]\s*(.+)$",
+        r"^\s*Quoted\s+Expert\s*[:\-]\s*(.+)$",
+        r"^\s*Interviewed\s+Expert\s*[:\-]\s*(.+)$",
+    )
+    cred_patterns = (
+        r"^\s*Expert\s+(?:Credentials?|Bio|Title|Role)\s*[:\-]\s*(.+)$",
+        r"^\s*Credentials?\s*[:\-]\s*(.+)$",
+    )
+
+    for line in lines:
+        stripped = line.strip()
+        if not result["expert_name"]:
+            for pat in name_patterns:
+                m = re.match(pat, stripped, re.IGNORECASE)
+                if m:
+                    val = m.group(1).strip().strip("\"'").rstrip(".").strip()
+                    if 2 <= len(val) <= 100 and "<" not in val and not _is_category_boilerplate(val):
+                        result["expert_name"] = val
+                        break
+        if not result["expert_credentials"]:
+            for pat in cred_patterns:
+                m = re.match(pat, stripped, re.IGNORECASE)
+                if m:
+                    val = m.group(1).strip().strip("\"'").rstrip(".").strip()
+                    if 2 <= len(val) <= 200 and "<" not in val:
+                        result["expert_credentials"] = val
+                        break
+
+    combined_text = (text or "") + " " + strip_html(html or "")
+    if re.search(r"\b(?:author\s+box|author\s+bio\s+box|include\s+(?:an?\s+)?author\s+bio)\b", combined_text, re.IGNORECASE):
+        result["author_box_requested"] = True
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Explicit tag parsing (never invents tags)
+# ---------------------------------------------------------------------------
+
+def parse_tags(text: str, html: str = "") -> list[str]:
+    """
+    Extract explicit tags ONLY when a dedicated TAG/TAGS directive line exists.
+    Never fabricates tags from body text or boilerplate.
+    """
+    if not text and not html:
+        return []
+    lines = _split_html_into_lines(html) if html else text.split("\n")
+    tags: list[str] = []
+    seen: set[str] = set()
+    tag_pattern = re.compile(r"^\s*(?:post\s+|wp\s+|wordpress\s+)?tags?\s*[:\-]\s*(.+)$", re.IGNORECASE)
+    for line in lines:
+        m = tag_pattern.match(line.strip())
+        if not m:
+            continue
+        raw = m.group(1).strip()
+        if re.search(r"https?://|\bslug\b", raw, re.IGNORECASE):
+            continue
+        for part in re.split(r"[,;]", raw):
+            tag = part.strip().strip("\"'").rstrip(".").strip()
+            if not tag or len(tag) > 50 or _is_category_boilerplate(tag):
+                continue
+            low = tag.lower()
+            if low in ("none", "n/a", "no tags"):
+                continue
+            if low not in seen:
+                seen.add(low)
+                tags.append(tag)
+    return tags
 
 
 # ---------------------------------------------------------------------------
@@ -507,12 +669,13 @@ def parse_authority_links(text: str, html: str) -> list[dict]:
     """
     authority_links = []
 
-    # Look for "authority link" section in text
-    auth_section_match = re.search(
-        r"(?:authority\s+link|external\s+link|outbound\s+link)[s]?\s*[:\-]?\s*(.*?)(?=\n\n|\Z)",
-        text,
+    # Look for "authority link" section inside the raw HTML block so anchor hrefs are preserved
+    auth_html_sections = re.findall(
+        r"(?:authority\s+link|external\s+link|outbound\s+link)[s]?\s*[:\-]?.*?(?=</(?:p|div|li|h[1-6])>|\n\n|\Z)",
+        html or "",
         re.IGNORECASE | re.DOTALL,
     )
+    auth_html_blob = "\n".join(auth_html_sections).lower()
 
     # Extract all real URLs from the authority link section (no fabrication)
     links = extract_links_from_html(html)
@@ -525,19 +688,12 @@ def parse_authority_links(text: str, html: str) -> list[dict]:
             "espialsolutions.com",
             "homebusinessmag.com",
         ))
-        if not is_internal:
-            # Only include links that are in or near authority link text
-            # or are clearly authority/reference links (not image links)
-            if auth_section_match:
-                section = auth_section_match.group(0).lower()
-                if link["url"].lower() in section or any(
-                    word in section for word in ("authority", "external", "outbound", "link")
-                ):
-                    authority_links.append({
-                        "url": link["url"],
-                        "anchor_text": link["anchor_text"],
-                        "required": True,
-                    })
+        if not is_internal and auth_html_blob and url_lower in auth_html_blob:
+            authority_links.append({
+                "url": link["url"],
+                "anchor_text": link["anchor_text"],
+                "required": True,
+            })
 
     # If no section found, scan for any explicitly provided authority URL patterns in text
     if not authority_links:
@@ -694,16 +850,23 @@ def parse_instructions(html: str) -> dict:
     text = strip_html(html)
 
     category = parse_category(text, html)
-    author = parse_author(text, html)
+    author_details = parse_author_details(text, html)
+    author = author_details.get("author_name")
+    author_designation = author_details.get("author_designation")
+    expert = parse_expert(text, html)
+    tags = parse_tags(text, html)
     image_directive = parse_image_directive(text, html)
     authority_links = parse_authority_links(text, html)
     seo = parse_seo_requirements(text)
     all_links = extract_links_from_html(html)
 
     log.info(
-        "Parsed Basecamp instructions — category=%r author=%r image=%r auth_links=%d",
+        "Parsed Basecamp instructions — category=%r author=%r designation=%r expert=%r tags=%d image=%r auth_links=%d",
         category.get("primary"),
         author,
+        author_designation,
+        expert.get("expert_name"),
+        len(tags),
         image_directive.get("source"),
         len(authority_links),
     )
@@ -713,6 +876,9 @@ def parse_instructions(html: str) -> dict:
         "raw_text": text,
         "category": category,
         "author": author,
+        "author_designation": author_designation,
+        "expert": expert,
+        "tags": tags,
         "image_directive": image_directive,
         "authority_links": authority_links,
         "seo": seo,
@@ -726,6 +892,13 @@ def _empty_result(html: str) -> dict:
         "raw_text": "",
         "category": {"primary": None, "featured": False, "all": []},
         "author": None,
+        "author_designation": None,
+        "expert": {
+            "expert_name": None,
+            "expert_credentials": None,
+            "author_box_requested": False,
+        },
+        "tags": [],
         "image_directive": {
             "source": None,
             "url": None,

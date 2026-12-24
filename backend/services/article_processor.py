@@ -201,6 +201,52 @@ def _extract_article_title(extracted_html: str, extracted_text: str, message_sub
     return message_subject or "Untitled Article"
 
 
+def _split_top_level_html_blocks(content: str) -> list[str]:
+    """Split top-level HTML blocks while keeping nested lists (<ul>/<ol>) intact."""
+    block_tags = ("ul", "ol", "table", "div")
+    blocks: list[str] = []
+    pos = 0
+    n = len(content)
+    simple_pat = re.compile(
+        r"\n+|<(p|h[1-6])\b[^>]*>.*?</\1\s*>|<(ul|ol|table|div)\b[^>]*>",
+        re.IGNORECASE | re.DOTALL,
+    )
+
+    while pos < n:
+        m = simple_pat.search(content, pos)
+        if not m:
+            tail = content[pos:].strip()
+            if tail:
+                blocks.append(tail)
+            break
+        if m.start() > pos:
+            between = content[pos:m.start()].strip()
+            if between:
+                blocks.append(between)
+        tag = m.group(2).lower() if m.group(2) else None
+        if tag in block_tags:
+            depth = 1
+            cur = m.end()
+            nest_pat = re.compile(rf"<(/?){tag}\b[^>]*>", re.IGNORECASE)
+            end_pos = n
+            for nm in nest_pat.finditer(content, cur):
+                if nm.group(1) == "/":
+                    depth -= 1
+                    if depth == 0:
+                        end_pos = nm.end()
+                        break
+                else:
+                    depth += 1
+            blocks.append(content[m.start():end_pos])
+            pos = end_pos
+        else:
+            tok = m.group(0).strip()
+            if tok:
+                blocks.append(tok)
+            pos = m.end()
+    return blocks
+
+
 def _clean_article_body_html(content: str, article_title: str) -> str:
     """
     Clean extracted article HTML:
@@ -220,11 +266,7 @@ def _clean_article_body_html(content: str, article_title: str) -> str:
         re.IGNORECASE,
     )
 
-    blocks = re.split(
-        r"(\n+|<p\b[^>]*>.*?</p>|<h[1-6]\b[^>]*>.*?</h[1-6]>|<ul\b[^>]*>.*?</ul>|<ol\b[^>]*>.*?</ol>|<table\b[^>]*>.*?</table>|<div\b[^>]*>.*?</div>)",
-        content,
-        flags=re.DOTALL | re.IGNORECASE,
-    )
+    blocks = _split_top_level_html_blocks(content)
 
     cleaned_blocks = []
     removed_leading_h1 = False
@@ -1552,14 +1594,10 @@ async def _process_internal(
         stages = session_data.get("stages", [])
         stages.append("Resuming automation from Featured Image Approval Gate…")
 
-        stage_statuses = session_data.get("stage_statuses") or _init_stage_statuses()
-        stage_statuses["docx_download"] = "completed"
-        stage_statuses["docx_extraction"] = "completed"
-        stage_statuses["duplicate_check"] = "completed"
-        stage_statuses["gemini_content"] = "completed"
-        stage_statuses["seo_metadata"] = "completed"
-        stage_statuses["links_processing"] = "completed"
-        stage_statuses["yoast_validation"] = "completed"
+        stage_statuses = dict(session_data.get("stage_statuses") or _init_stage_statuses())
+        # Preserve actual persisted stage outcomes instead of blindly marking all completed
+        for k in ("docx_download", "docx_extraction", "duplicate_check", "gemini_content", "seo_metadata", "links_processing", "yoast_validation"):
+            stage_statuses.setdefault(k, "pending")
         stage_statuses["featured_image"] = "processing"
 
         wp_site_id = session_data.get("site_id") or site_id
@@ -1632,6 +1670,12 @@ async def _process_internal(
         article_content = session_data["article_content"]
         category_info = session_data["category_info"]
         author_name = session_data["author_name"]
+        author_designation = session_data.get("author_designation")
+        if is_hbm_browser_target and author_name:
+            clean_a, clean_d = bc_parser.split_author_and_designation(author_name)
+            author_name = clean_a
+            if clean_d and not author_designation:
+                author_designation = clean_d
         ctx["project_name"] = project_name
         ctx["article_title"] = article_title
         ctx["site_name"] = site_name
@@ -1660,8 +1704,8 @@ async def _process_internal(
 
         # Apply user-customized content (from interactive link tool)
         if custom_content:
-            article_content = custom_content
-            ai_result["content"] = custom_content
+            article_content, _ = seo_optimizer.format_blog_headings(custom_content)
+            ai_result["content"] = article_content
             stages.append("Applied approved article content and customized link structure from interactive review.")
 
         # Apply user-customized SEO metadata
@@ -1797,13 +1841,18 @@ async def _process_internal(
         parsed_instructions = bc_parser.parse_instructions(client_instructions_html)
         category_info = parsed_instructions.get("category", {})
         author_name = parsed_instructions.get("author")
+        author_designation = parsed_instructions.get("author_designation")
+        expert_info = parsed_instructions.get("expert", {})
+        explicit_tags = parsed_instructions.get("tags", [])
         image_directive = parsed_instructions.get("image_directive", {})
         authority_links = parsed_instructions.get("authority_links", [])
         parsed_seo = parsed_instructions.get("seo", {})
 
         stages.append(
             f"Instructions parsed: category={category_info.get('primary') or 'not specified'}, "
-            f"author={author_name or 'not specified'}."
+            f"author={author_name or 'not specified'}"
+            + (f" ({author_designation})" if author_designation else "")
+            + f", expert={expert_info.get('expert_name') or 'not specified'}."
         )
 
         # ── Step 2: Find the attachment ──────────────────────────────────────
@@ -1862,11 +1911,12 @@ async def _process_internal(
             )
 
         # ── Step 4: Extract article title ────────────────────────────────────
-        article_title = _extract_article_title(
+        raw_article_title = _extract_article_title(
             extracted_html=article_html,
             extracted_text=article_text,
             message_subject=message_subject,
         )
+        article_title = seo_optimizer.to_title_case(raw_article_title, capitalize_minor=True)
         ctx["article_title"] = article_title
         log.info("Article title: %r", article_title)
 
@@ -1878,7 +1928,7 @@ async def _process_internal(
             if docx_cats.get("featured"):
                 category_info["featured"] = True
 
-        if not author_name:
+        if not author_name and not is_hbm_browser_target:
             docx_author = bc_parser.parse_author(article_text, article_html)
             if docx_author:
                 author_name = docx_author
@@ -1897,8 +1947,8 @@ async def _process_internal(
         if is_hbm_browser_target:
             dup_result = {
                 "duplicate": False,
-                "unchecked": False,
-                "reason": "Skipped backend REST duplicate check for HBM browser workflow.",
+                "unchecked": True,
+                "reason": "Backend REST duplicate check skipped for HBM browser workflow (verified via preflight in browser).",
                 "existing_post": None,
             }
         else:
@@ -1970,10 +2020,16 @@ async def _process_internal(
                 "stage_statuses": stage_statuses,
             }
 
-        stages.append("WordPress duplicate check completed — no duplicate found.")
-        stage_statuses["duplicate_check"] = "completed"
+        if is_hbm_browser_target:
+            stages.append("Duplicate check deferred to HBM browser preflight (backend REST skipped).")
+            stage_statuses["duplicate_check"] = "not_verifiable"
+        else:
+            stages.append("WordPress duplicate check completed — no duplicate found.")
+            stage_statuses["duplicate_check"] = "completed"
 
         # ── Step 6: Gemini Content Processing (Stage 4) ──────────────────────
+        _existing_kps: list[str] = []
+        _existing_slugs: list[str] = []
         if not gemini_service.is_configured():
             stages.append("Gemini not configured — SEO generation skipped.")
             seo_fields = {
@@ -1987,11 +2043,32 @@ async def _process_internal(
         else:
             stages.append("Generating SEO metadata with Gemini AI…")
             try:
+                from core.database import SessionLocal
+                from models.report import WorkflowReport
+                from models.wp_worker import WpBrowserJob
+                _cdb = SessionLocal()
+                try:
+                    for (rkp,) in _cdb.query(WorkflowReport.focus_keyphrase).filter(WorkflowReport.focus_keyphrase.isnot(None)).limit(50).all():
+                        if rkp:
+                            _existing_kps.append(rkp)
+                    for (sm,) in _cdb.query(WpBrowserJob.seo_metadata_json).filter(WpBrowserJob.seo_metadata_json.isnot(None)).limit(50).all():
+                        _sm_obj = wp_worker_service._safe_json_loads(sm, {}) or {}
+                        if _sm_obj.get("focus_keyphrase"):
+                            _existing_kps.append(_sm_obj["focus_keyphrase"])
+                        if _sm_obj.get("slug"):
+                            _existing_slugs.append(_sm_obj["slug"])
+                finally:
+                    _cdb.close()
+            except Exception as _c_exc:
+                log.debug("Local keyphrase/slug conflict scan skipped: %s", _c_exc)
+            try:
                 seo_fields = await gemini_service.generate_seo(
                     article_title=article_title,
                     article_text_plain=article_text,
                     client_instructions_html=client_instructions_html,
                     parsed_seo=parsed_seo,
+                    existing_keyphrases=_existing_kps,
+                    existing_slugs=_existing_slugs,
                 )
             except Exception as exc:
                 stage_statuses["gemini_content"] = "failed"
@@ -2020,6 +2097,7 @@ async def _process_internal(
                 site_url=site_url,
             )
             article_content = opt_seo["content"]
+            article_content = doc_service.capitalize_image_link_text(article_content)
             seo_fields = opt_seo["seo_fields"]
             stages.append(
                 f"SEO optimizations applied: {opt_seo['keyphrase_count']} keyphrase matches, "
@@ -2029,6 +2107,7 @@ async def _process_internal(
             )
         except Exception as exc:
             log.warning("SEO optimization pass encountered warning: %s — proceeding with base SEO", exc)
+            article_content, _ = seo_optimizer.format_blog_headings(article_content)
 
         focus_keyphrase = seo_fields.get("focus_keyphrase", "")
         stage_statuses["seo_metadata"] = "completed"
@@ -2094,6 +2173,9 @@ async def _process_internal(
             "article_content": article_content,
             "category_info": category_info,
             "author_name": author_name,
+            "author_designation": author_designation,
+            "expert_info": expert_info,
+            "explicit_tags": explicit_tags,
             "image_directive": image_directive,
             "client_instructions_plain": client_instructions_plain,
             "client_instructions_html": client_instructions_html,
@@ -2102,6 +2184,8 @@ async def _process_internal(
             "authority_links": authority_links or external_links_added,
             "embedded_images": serializable_emb,
             "seo_fields": seo_fields,
+            "existing_keyphrases": _existing_kps,
+            "existing_slugs": _existing_slugs,
             "ai_result": ai_result,
             "duplicate_status_dict": duplicate_status_dict,
             "yoast_status_dict": yoast_status_dict,
@@ -2139,12 +2223,15 @@ async def _process_internal(
         return {
             "status": "paused_image",
             "session_id": session_id,
+            "message_id": message_id,
             "paused_step": "image_gate",
             "article": {
                 "filename": doc_result["filename"],
                 "character_count": doc_result["character_count"],
             },
-            "ai_result": ai_result,
+            "author_name": author_name,
+            "author_designation": author_designation,
+            "ai_result": {**ai_result, "author_designation": author_designation or ""},
             "image_candidates": [],
             "duplicate": False,
             "unchecked_wp": unchecked_wp,
@@ -2313,9 +2400,10 @@ async def _process_internal(
         )
     if media_res.get("status") == "success":
         stages.append(f"Featured image uploaded to WordPress media: #{media_res.get('media_id')}.")
+        stage_statuses["featured_image"] = "completed"
     else:
-        stages.append("Featured image prepared for HBM browser draft.")
-    stage_statuses["featured_image"] = "completed"
+        stages.append("Featured image prepared for HBM browser media upload.")
+        stage_statuses["featured_image"] = "processing"
 
     try:
         log_activity(
@@ -2343,21 +2431,39 @@ async def _process_internal(
         log.warning("Could not log image_upload: %s", act_exc)
 
     # ── Step 9: WordPress Draft Creation (DRAFT ONLY) ────────────────────────
-    # Strict 140-155 character meta description enforcement immediately before draft creation
+    # Strict 140-155 character, filler-free, content-grounded meta description enforcement before draft creation
     current_meta = (ai_result.get("meta_description") or "").strip()
-    if not (140 <= len(current_meta) <= 155):
+    focus_kp_final = (ai_result.get("focus_keyphrase") or "").strip()
+    if (
+        not current_meta
+        or not (140 <= len(current_meta) <= 155)
+        or seo_optimizer.has_meta_filler_phrases(current_meta, focus_kp_final)
+        or (focus_kp_final and focus_kp_final.lower() not in current_meta.lower())
+    ):
         calibrated_meta = seo_optimizer.optimize_meta_description(
             current_meta,
-            ai_result.get("focus_keyphrase", ""),
+            focus_kp_final,
             article_title,
+            article_text=article_content or article_text,
         )
         ai_result["meta_description"] = calibrated_meta
         ai_result["excerpt"] = calibrated_meta
         seo_fields["meta_description"] = calibrated_meta
         seo_fields["excerpt"] = calibrated_meta
-        stages.append(f"Meta description calibrated strictly to {len(calibrated_meta)} characters (140-155 range).")
+        stages.append(f"Meta description calibrated strictly to {len(calibrated_meta)} characters (140-155 range, filler-free).")
+    elif ai_result.get("excerpt") != current_meta:
+        ai_result["excerpt"] = current_meta
+        seo_fields["excerpt"] = current_meta
 
     stages.append(f"Creating draft on {site_name} (DRAFT ONLY)…")
+
+    # Guarantee final H1 title & H1/H2/H3 heading formatting before draft creation
+    if ai_result.get("title"):
+        ai_result["title"] = seo_optimizer.to_title_case(ai_result["title"], capitalize_minor=True)
+        article_title = ai_result["title"]
+    if ai_result.get("content"):
+        ai_result["content"], _ = seo_optimizer.format_blog_headings(ai_result["content"])
+        article_content = ai_result["content"]
 
     draft_metadata = {
         **ai_result,
@@ -2378,21 +2484,119 @@ async def _process_internal(
             _job = wp_worker_service.create_or_get_job(
                 _wdb, _emp_id, idempotency_key=_idem, target_url="https://homebusinessmag.com"
             )
+            _expert_info = session_data.get("expert_info") or {}
+            _explicit_tags = session_data.get("explicit_tags") or []
+            _allow_cat_create = os.getenv("HBM_ALLOW_CATEGORY_CREATE", "false").strip().lower() in ("1", "true", "yes")
+            _requested_cats = [c for c in (category_info.get("all") or []) if c]
+            if not _requested_cats and category_info.get("primary"):
+                _requested_cats = [category_info["primary"]]
+            if category_info.get("featured") and not any(c.lower() == "featured" for c in _requested_cats):
+                _requested_cats.append("Featured")
+
+            _yoast_meta = {}
+            if ai_result.get("focus_keyphrase"):
+                _yoast_meta["_yoast_wpseo_focuskw"] = ai_result["focus_keyphrase"]
+            if ai_result.get("seo_title"):
+                _yoast_meta["_yoast_wpseo_title"] = ai_result["seo_title"]
+            if ai_result.get("meta_description"):
+                _yoast_meta["_yoast_wpseo_metadesc"] = ai_result["meta_description"]
+            if ai_result.get("synonyms"):
+                _yoast_meta["_yoast_wpseo_focuskw_synonyms"] = ai_result["synonyms"]
+
+            _inline_image_payloads = []
+            for _idx, _in_img in enumerate(inline_candidates or []):
+                _raw_in_bytes = _in_img.get("content")
+                if not _raw_in_bytes:
+                    continue
+                _opt_in_bytes = image_service.optimize_docx_image(_raw_in_bytes, max_width=700)
+                if not _opt_in_bytes:
+                    continue
+                _in_ct = _in_img.get("content_type") or "image/jpeg"
+                _in_ext = _in_ct.split("/")[-1]
+                wp_worker_service.save_ephemeral_inline_image(_job.id, _idx, _opt_in_bytes, _in_ext)
+                _inline_image_payloads.append({
+                    "index": _idx,
+                    "filename": _in_img.get("filename") or f"inline_{_idx}.{_in_ext}",
+                    "content_type": _in_ct,
+                    "alt_text": _in_img.get("alt_text") or "",
+                })
+
+            _fi_meta = {
+                "filename": image_result.get("filename", "featured.jpg") if image_result else None,
+                "content_type": image_result.get("content_type", "image/jpeg") if image_result else None,
+                "alt_text": final_featured_alt,
+                "title": image_meta.get("image_title", ""),
+                "caption": image_meta.get("caption", ""),
+                "source": image_source_label,
+                "source_url": image_result.get("source_url", "") if image_result else "",
+            }
+            _image_blob_path = None
+            if image_result and image_result.get("image_bytes"):
+                _ext = (image_result.get("content_type") or "image/jpeg").split("/")[-1]
+                _image_blob_path = wp_worker_service.save_ephemeral_job_image(
+                    _job.id, image_result["image_bytes"], _ext
+                )
+
             _draft_payload = {
                 "title": ai_result.get("title", article_title),
                 "content": ai_result.get("content", ""),
                 "slug": ai_result.get("slug", ""),
                 "excerpt": ai_result.get("excerpt", ""),
                 "category_primary": category_info.get("primary", ""),
+                "categories_requested": _requested_cats,
+                "allow_category_create": _allow_cat_create,
+                "author_name": author_name or "",
+                "tags": _explicit_tags,
+                "meta": _yoast_meta,
+                "featured_image_meta": {k: v for k, v in _fi_meta.items() if k in ("filename", "content_type", "alt_text", "title", "caption") and v is not None},
+                "inline_images": _inline_image_payloads,
                 "status": "draft",
             }
-            if image_result and image_result.get("image_bytes"):
-                _draft_payload["featured_image"] = {
-                    "filename": image_result.get("filename", "featured.jpg"),
-                    "content_type": image_result.get("content_type", "image/jpeg"),
-                    "base64": base64.b64encode(image_result["image_bytes"]).decode("ascii"),
-                    "alt_text": final_featured_alt,
-                }
+            _seo_meta_persist = {
+                "title": ai_result.get("title", article_title),
+                "focus_keyphrase": ai_result.get("focus_keyphrase", ""),
+                "synonyms": ai_result.get("synonyms", ""),
+                "seo_title": ai_result.get("seo_title", article_title),
+                "slug": ai_result.get("slug", ""),
+                "meta_description": ai_result.get("meta_description", ""),
+                "excerpt": ai_result.get("excerpt", ""),
+                "seo_title_chars": len(ai_result.get("seo_title", article_title) or ""),
+                "seo_title_width_px": seo_optimizer.measure_yoast_title_width(ai_result.get("seo_title", article_title) or ""),
+                "meta_description_chars": len(ai_result.get("meta_description", "") or ""),
+                "conflict_check": seo_optimizer.check_keyphrase_and_slug_conflicts(
+                    ai_result.get("focus_keyphrase", ""),
+                    ai_result.get("slug", ""),
+                    existing_keyphrases=session_data.get("existing_keyphrases") or [],
+                    existing_slugs=session_data.get("existing_slugs") or [],
+                    wp_preflight_verified=False,
+                ),
+                "yoast_sidecar_summary": seo_optimizer.evaluate_yoast_sidecar_summary(yoast_status_dict.get("data")),
+                "fake_headings_detected": doc_service.detect_bold_fake_headings(ai_result.get("content", "")),
+                "internal_links_count": len(ai_result.get("internal_links") or []),
+                "external_links_count": len(ai_result.get("authority_links") or []),
+                "author_designation": author_designation or "",
+            }
+            wp_worker_service.persist_job_context(
+                _wdb,
+                _job.id,
+                _emp_id,
+                basecamp_project_id=project_id,
+                basecamp_message_id=message_id,
+                basecamp_attachment_id=str(attachment_id),
+                article_title=ai_result.get("title", article_title),
+                article_filename=doc_result.get("filename"),
+                stage_statuses=stage_statuses,
+                stages=stages,
+                seo_metadata=_seo_meta_persist,
+                yoast_analysis=yoast_status_dict,
+                author_name=author_name,
+                expert_name=_expert_info.get("expert_name"),
+                expert_credentials=_expert_info.get("expert_credentials"),
+                tags=_explicit_tags,
+                requested_categories=category_info,
+                featured_image_meta=_fi_meta,
+                image_blob_path=_image_blob_path,
+            )
             wp_worker_service.set_job_draft_payload(
                 _wdb,
                 _job.id,
@@ -2404,6 +2608,7 @@ async def _process_internal(
                 draft_res = {
                     "status": "success",
                     "id": _cur.wp_post_id,
+                    "post_id": _cur.wp_post_id,
                     "post_status": _cur.wp_post_status or "draft",
                     "link": _cur.draft_url,
                     "edit_url": _cur.edit_url,
@@ -2415,7 +2620,8 @@ async def _process_internal(
                     "wp_login_job_id": _job.id,
                     "session_id": eff_session_id,
                     "article": {"filename": doc_result["filename"], "character_count": doc_result["character_count"]},
-                    "ai_result": ai_result,
+                    "ai_result": {**ai_result, "author_designation": author_designation or ""},
+                    "destination": {"author": author_name or "", "author_designation": author_designation or ""},
                     "yoast_result": yoast_status_dict,
                     "envato_result": envato_status_dict,
                     "error": "Draft payload ready. Run the Continue HBM Workflow bookmarklet in your logged-in HomeBusinessMag tab.",

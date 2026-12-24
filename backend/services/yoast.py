@@ -164,10 +164,19 @@ async def analyze(article_content: str, seo_requirements: dict, generated_seo: d
     publication_domain = "https://homebusinessmag.com"
     permalink = f"{publication_domain}/{clean_slug}/"
 
+    synonyms = (
+        generated_seo.get("synonyms")
+        or explicit_fields.get("synonyms")
+        or ""
+    )
+    if isinstance(synonyms, list):
+        synonyms = ", ".join(str(s).strip() for s in synonyms if str(s).strip())
+
     # Prepare payload exactly as requested by sidecar
     payload = {
         "content": article_content,
         "keyphrase": keyphrase,
+        "synonyms": synonyms,
         "title": title,
         "description": description,
         "slug": slug,
@@ -191,10 +200,14 @@ async def analyze(article_content: str, seo_requirements: dict, generated_seo: d
                     data = resp.json()
 
                     seo_score = data.get("seo", {}).get("score", 0)
+                    read_score = data.get("readability", {}).get("score", 0)
 
                     return {
                         "status": "PASSED",
+                        "engine": "yoastseo_sidecar",
+                        "premium_editor_verified": False,
                         "score": seo_score,
+                        "readability_score": read_score,
                         "feedback": [],
                         "requirements": seo_requirements,
                         "data": data,

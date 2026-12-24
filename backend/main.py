@@ -73,6 +73,8 @@ def create_app() -> FastAPI:
         from services.auth_service import ensure_initial_admin
         try:
             Base.metadata.create_all(bind=engine)
+            from services.wp_worker_service import ensure_wp_worker_schema
+            ensure_wp_worker_schema(engine)
             site_service.ensure_default_site()
             db = SessionLocal()
             try:

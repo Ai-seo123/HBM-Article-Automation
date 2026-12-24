@@ -50,6 +50,7 @@ class AiResult(BaseModel):
     docx_hyperlinks: list = Field(default_factory=list)
     internal_links: list = Field(default_factory=list)
     authority_links: list = Field(default_factory=list)
+    author_designation: Optional[str] = None
 
 
 class PipelineResult(BaseModel):
@@ -68,6 +69,7 @@ class DestinationInfo(BaseModel):
     featured_category: bool = False
     all_categories: list[str] = Field(default_factory=list)
     author: str = "Home Office Editor"
+    author_designation: Optional[str] = None
     status: str = "draft"
     post_id: Optional[int] = None
     url: Optional[str] = None
@@ -115,6 +117,9 @@ class ProcessResponse(BaseModel):
         description="Step-by-step progress messages for the UI.",
     )
     session_id: Optional[str] = Field(None, description="Session ID for paused workflow")
+    message_id: Optional[int] = Field(None, description="Selected Basecamp message ID")
+    author_name: Optional[str] = Field(None, description="Resolved WordPress author display name")
+    author_designation: Optional[str] = Field(None, description="Separated author designation (not sent to WP author lookup)")
     image_candidates: Optional[list] = Field(default_factory=list, description="Candidate images for manual approval")
     paused_step: Optional[str] = Field(None, description="Key of the paused gate, e.g. 'image_gate'")
     wp_login_job_id: Optional[str] = Field(None, description="Browser worker job ID when awaiting manual WP login")

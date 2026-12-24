@@ -9,6 +9,7 @@ Route handlers are kept thin — all logic is in services/article_processor.py.
 """
 
 import logging
+import traceback
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -104,8 +105,11 @@ async def process_article(
         # Map plain dict to response model for validation
         return ProcessResponse(**result)
     except Exception as exc:
-        # Catch-all — must not expose internal details or secrets
-        log.error("Unhandled error in process_article: %s", type(exc).__name__)
+        # Catch-all — log exception type and failing frame location without exposing internal secrets
+        tb_frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
+        last_frame = tb_frames[-1] if tb_frames else None
+        loc_info = f"{last_frame.filename}:{last_frame.lineno} in {last_frame.name}" if last_frame else "unknown"
+        log.error("Unhandled error in process_article: %s (%s)", type(exc).__name__, loc_info)
         log_activity(
             db=db,
             action="workflow_failure",

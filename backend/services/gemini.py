@@ -282,39 +282,36 @@ def _sanitize_for_prompt(s: str, max_len: int) -> str:
     return s[:max_len]
 
 
-def _build_seo_prompt(
-    article_title: str,
-    client_instructions_plain: str,
-    parsed_seo: dict,
-) -> str:
-    """
-    Build a compact prompt asking Gemini to act as a Yoast SEO expert.
+def _build_article_summary(article_text_plain: str, max_words: int = 180) -> str:
+    """Build a compact sanitized excerpt of the article body for intent-aligned SEO generation."""
+    if not article_text_plain:
+        return ""
+    words = article_text_plain.split()
+    snippet = " ".join(words[:max_words])
+    return _sanitize_for_prompt(snippet, 900)
 
-    Key design decisions:
-    - We do NOT include article body text in the prompt — it causes token bloat
-      and risks special characters (quotes, braces) breaking JSON parsing.
-    - All fields have hard character limits stated in the prompt to prevent
-      Gemini from writing long values that could truncate.
-    - We ask for plain JSON with no markdown fences.
-    """
-    # IMPORTANT: Prompt is kept very short so Gemini's entire response fits in 800 tokens.
-    # The "client notes" is intentionally excluded from the core prompt — it's the boilerplate
-    # HBM posting guide, not article-specific instructions. Only the title is needed.
 
-    safe_title = _sanitize_for_prompt(article_title, 120)
+def trim_seo_title(title: str, focus_keyphrase: str = "", max_len: int = 60) -> str:
+    """Trim SEO title cleanly on a word boundary (never mid-word) within max_len."""
+    clean = re.sub(r"\s+", " ", (title or "")).strip()
+    if len(clean) <= max_len:
+        return clean
+    truncated = clean[:max_len]
+    if " " in truncated:
+        truncated = truncated.rsplit(" ", 1)[0]
+    trimmed = truncated.rstrip(" ,:-–—;|&")
+    if focus_keyphrase and len(trimmed) < len(focus_keyphrase) and len(focus_keyphrase) <= max_len:
+        return focus_keyphrase
+    return trimmed
 
-    # Build short overrides section only if explicit values exist
-    overrides_parts: list[str] = []
-    for field in ("focus_keyphrase", "seo_title", "meta_description", "slug"):
-        val = parsed_seo.get(field)
-        if val and len(str(val)) < 160:
-            overrides_parts.append(f'{field}="{val}"')
-    overrides_note = ("Use: " + ", ".join(overrides_parts) + ".\n") if overrides_parts else ""
 
 def _build_seo_prompt(
     article_title: str,
     client_instructions_plain: str,
     parsed_seo: dict,
+    article_summary: str = "",
+    existing_keyphrases: Optional[list[str]] = None,
+    existing_slugs: Optional[list[str]] = None,
 ) -> str:
     """
     Build a compact prompt asking Gemini to act as a Yoast SEO expert.
@@ -332,17 +329,23 @@ def _build_seo_prompt(
         if val and len(str(val)) < 160:
             overrides_parts.append(f'{field}="{val}"')
     overrides_note = ("Use: " + ", ".join(overrides_parts) + ".\n") if overrides_parts else ""
+    context_note = (f"Context: {article_summary}\n") if article_summary else ""
+    conflict_note = ""
+    if existing_keyphrases:
+        avoid = ", ".join(_sanitize_for_prompt(k, 40) for k in existing_keyphrases[:15] if k)
+        if avoid:
+            conflict_note = f"Avoid reusing existing keyphrases: {avoid}.\n"
 
-    return f"""Yoast SEO expert. Generate SEO metadata JSON for this article title.
+    return f"""Yoast SEO expert. Generate SEO metadata JSON for this article.
 
 Title: {safe_title}
-{overrides_note}
+{context_note}{overrides_note}{conflict_note}
 CRITICAL REQUIREMENTS:
 - "focus_keyphrase": EXACT phrase extracted directly from the title (2 to 4 words), preserving the exact selected words including any filler words (e.g. for, in, to, of, the). Do NOT remove filler words from the keyphrase.
-- "seo_title": Must begin with that exact focus keyphrase and remain as close as possible to the original article title (max 60 chars). Do NOT rewrite with generic words.
-- "meta_description": 140-155 characters naturally including the exact focus keyphrase, preserving its wording and order. Must be strictly between 140 and 155 characters.
+- "seo_title": Must begin with that exact focus keyphrase and remain as close as possible to the original article title (50-60 chars target, max 60). Do NOT rewrite with generic words.
+- "meta_description": Strictly 140-155 characters summarizing concrete facts directly from the article Context above and naturally including the exact focus keyphrase once. NEVER use marketing filler phrases ("Discover", "Explore", "Learn more", "In this article", "Dive into", "Unlock the secrets", "Everything you need to know") and NEVER invent unsupported claims.
 - "slug": Short lowercase hyphen-separated slug containing the focus keyphrase with unnecessary filler words (for, the, a, of, to, in) removed. Only the slug may remove filler words.
-- "synonyms": 1-2 relevant synonyms.
+- "synonyms": 2-3 relevant distinct synonyms (do NOT repeat focus_keyphrase itself).
 - "excerpt": Exact copy of meta description.
 
 Respond with ONLY this JSON object, no other text:
@@ -426,27 +429,34 @@ def build_clean_slug(title: str, focus_keyphrase: str) -> str:
 
 async def generate_seo(
     article_title: str,
-    article_text_plain: str,  # kept in signature for backwards compat, not used in prompt
+    article_text_plain: str,
     client_instructions_html: str,
     parsed_seo: dict,
+    existing_keyphrases: Optional[list[str]] = None,
+    existing_slugs: Optional[list[str]] = None,
 ) -> dict:
     """
     Use Gemini as a Yoast SEO expert to generate ONLY SEO metadata.
     Enforces all strict client requirements:
     - Focus keyphrase <= 4 words, directly from original title
-    - SEO title places focus keyphrase at the beginning
+    - SEO title places focus keyphrase at the beginning (word-boundary trimmed <= 60 chars)
     - Slug removes filler words while retaining keyphrase
     - Meta description strictly compliant and synced with excerpt
+    - Distinct synonyms (never duplicating focus keyphrase)
 
     Returns
     -------
     dict with keys: focus_keyphrase, seo_title, meta_description, slug, synonyms, excerpt
     """
     plain_instructions = _strip_html(client_instructions_html)
+    article_summary = _build_article_summary(article_text_plain, max_words=180)
     prompt = _build_seo_prompt(
         article_title=article_title,
         client_instructions_plain=plain_instructions,
         parsed_seo=parsed_seo,
+        article_summary=article_summary,
+        existing_keyphrases=existing_keyphrases,
+        existing_slugs=existing_slugs,
     )
 
     log.info("Sending SEO generation request to Gemini (title=%r)", article_title)
@@ -508,19 +518,52 @@ async def generate_seo(
                 st = clean_title
     if not st.lower().startswith(kp.lower()):
         st = f"{kp}: {st}"
-    seo_fields["seo_title"] = st[:60]
+    seo_fields["seo_title"] = trim_seo_title(st, focus_keyphrase=kp, max_len=60)
 
     # 3. Slug: Only the slug may remove unnecessary filler words, keeping meaningful words
     seo_fields["slug"] = build_clean_slug(article_title, kp)
     log.info("Optimized slug with filler words stripped: %r", seo_fields["slug"])
 
-    # 4. Meta Description: Natural inclusion of keyphrase, strictly 140-155 characters
+    # 4. Meta Description: Natural inclusion of keyphrase, factual article summary, strictly 140-155 chars, zero filler
+    raw_meta = seo_fields.get("meta_description", "").strip()
     try:
-        from services.seo_optimizer import optimize_meta_description
+        from services.seo_optimizer import (
+            has_meta_filler_phrases,
+            optimize_meta_description,
+            strip_meta_filler_phrases,
+        )
+        explicit_meta = bool(parsed_seo.get("meta_description"))
+        stripped_raw = strip_meta_filler_phrases(raw_meta, kp) if raw_meta else ""
+        needs_gemini_refine = (
+            not explicit_meta
+            and (
+                not raw_meta
+                or (has_meta_filler_phrases(raw_meta, kp) and len(stripped_raw) < 120)
+                or len(stripped_raw) < 80
+            )
+            and len(article_summary.split()) < 45
+        )
+        if needs_gemini_refine:
+            refine_prompt = (
+                f"Write a factual 140-155 character Meta Description for '{_sanitize_for_prompt(article_title, 120)}' "
+                f"including the exact phrase '{kp}'. Summarize real details from: {article_summary or article_title}. "
+                f"FORBIDDEN words: Discover, Explore, Learn more, In this article, Dive into, Unlock the secrets, Everything you need to know. "
+                f'Respond ONLY with JSON: {{"meta_description":"..."}}'
+            )
+            try:
+                refine_raw = await _call_gemini(refine_prompt, expect_json=False)
+                refine_parsed = _extract_json_from_text(refine_raw)
+                cand_meta = str(refine_parsed.get("meta_description", "")).strip()
+                if cand_meta and not has_meta_filler_phrases(cand_meta, kp):
+                    raw_meta = cand_meta
+            except Exception as ref_exc:
+                log.debug("Meta description single refinement skipped safely: %s", ref_exc)
+
         seo_fields["meta_description"] = optimize_meta_description(
-            seo_fields["meta_description"],
+            raw_meta,
             seo_fields["focus_keyphrase"],
             article_title,
+            article_text=article_text_plain,
         )
     except Exception as exc:
         log.warning("optimize_meta_description in gemini.py encountered warning: %s", exc)
@@ -528,9 +571,25 @@ async def generate_seo(
     # 5. Excerpt: MUST match meta_description exactly
     seo_fields["excerpt"] = seo_fields["meta_description"]
 
-    # 6. Synonyms fallback
-    if not seo_fields["synonyms"] and kp:
-        seo_fields["synonyms"] = kp
+    # 6. Synonyms hygiene: never duplicate the focus keyphrase itself as a fake synonym
+    raw_syn = seo_fields.get("synonyms", "")
+    if raw_syn:
+        cleaned_syns = [
+            s.strip()
+            for s in re.split(r"[,;]", raw_syn)
+            if s.strip() and s.strip().lower() != kp.lower()
+        ]
+        # Deduplicate while preserving order
+        seen_syn: set[str] = set()
+        unique_syns = []
+        for s in cleaned_syns:
+            low = s.lower()
+            if low not in seen_syn:
+                seen_syn.add(low)
+                unique_syns.append(s)
+        seo_fields["synonyms"] = ", ".join(unique_syns)
+    else:
+        seo_fields["synonyms"] = ""
 
     log.info(
         "SEO generation complete: keyphrase=%r seo_title=%r slug=%r meta=%r",

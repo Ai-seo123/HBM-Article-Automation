@@ -105,6 +105,8 @@ async def list_site_drafts(site_id: int):
             app_password=site.app_password,
         )
         return {"success": True, "drafts": drafts, "count": len(drafts)}
+    except wp_service.WordPressAuthError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to fetch drafts: {str(exc)}")
 
